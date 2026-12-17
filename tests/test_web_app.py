@@ -17,7 +17,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from orchestrator import initialize_run  # noqa: E402
 from validate_artifacts import validate_run  # noqa: E402
-from web_app import WebHandler, WebServer, create_context  # noqa: E402
+from web_app import (  # noqa: E402
+    WebHandler,
+    WebServer,
+    _browser_command_args,
+    create_context,
+)
 
 
 class WebAppHttpTests(unittest.TestCase):
@@ -308,6 +313,30 @@ class WebAppHttpTests(unittest.TestCase):
             "approved",
             json.dumps(info, ensure_ascii=False, indent=2),
         )
+
+
+class BrowserLaunchTests(unittest.TestCase):
+    def test_browser_command_arguments(self) -> None:
+        url = "http://127.0.0.1:8765/"
+        cases = [
+            (
+                r'"C:\Program Files\Yandex\YandexBrowser\Application\browser.exe" '
+                "--single-argument %1",
+                [
+                    r"C:\Program Files\Yandex\YandexBrowser\Application\browser.exe",
+                    "--single-argument",
+                    url,
+                ],
+            ),
+            (
+                r'"C:\Chrome\chrome.exe" --new-window',
+                [r"C:\Chrome\chrome.exe", "--new-window", url],
+            ),
+            ('"C:\\broken', None),
+        ]
+        for command, expected in cases:
+            with self.subTest(command=command):
+                self.assertEqual(_browser_command_args(command, url), expected)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -352,6 +353,146 @@ def _render_page(context: AppContext) -> str:
     page = template.replace("{{CSRF_TOKEN}}", html.escape(context.csrf_token, quote=True))
     page = page.replace("{{BOOTSTRAP_JSON}}", bootstrap)
     return page
+
+
+def _browser_command_args(command: str, url: str) -> list[str] | None:
+    """Подставить URL в команду открытия браузера из реестра Windows."""
+    try:
+        tokens = shlex.split(command, posix=False)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    executable = tokens[0].strip('"')
+    if not executable:
+        return None
+    args: list[str] = []
+    inserted = False
+    for token in tokens[1:]:
+        cleaned = token.strip('"')
+        if "%1" in cleaned or "%L" in cleaned:
+            args.append(
+                cleaned.replace("%1", url).replace("%L", url)
+            )
+            inserted = True
+        else:
+            args.append(token)
+    if not inserted:
+        args.append(url)
+    return [executable, *args]
+
+
+def _default_browser_args(url: str) -> list[str] | None:
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations"
+            r"\UrlAssociations\http\UserChoice",
+        ) as key:
+            prog_id, _kind = winreg.QueryValueEx(key, "ProgId")
+        if not isinstance(prog_id, str) or not prog_id:
+            return None
+        with winreg.OpenKey(
+            winreg.HKEY_CLASSES_ROOT,
+            rf"{prog_id}\shell\open\command",
+        ) as key:
+            command, _kind = winreg.QueryValueEx(key, "")
+    except OSError:
+        return None
+    if not isinstance(command, str) or not command.strip():
+        return None
+    args = _browser_command_args(os.path.expandvars(command), url)
+    if not args or not os.path.isabs(args[0]) or not os.path.isfile(args[0]):
+        return None
+    return args
+
+
+def _candidate_browsers() -> list[str]:
+    candidates: list[str] = []
+    local = os.environ.get("LOCALAPPDATA", "")
+    for base in (
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("ProgramFiles(x86)", ""),
+    ):
+        if not base:
+            continue
+        candidates.extend(
+            [
+                os.path.join(
+                    base, "Yandex", "YandexBrowser", "Application", "browser.exe"
+                ),
+                os.path.join(
+                    base, "Google", "Chrome", "Application", "chrome.exe"
+                ),
+                os.path.join(
+                    base, "Microsoft", "Edge", "Application", "msedge.exe"
+                ),
+                os.path.join(base, "Mozilla Firefox", "firefox.exe"),
+                os.path.join(base, "Opera", "opera.exe"),
+            ]
+        )
+    if local:
+        candidates.extend(
+            [
+                os.path.join(
+                    local,
+                    "Yandex",
+                    "YandexBrowser",
+                    "Application",
+                    "browser.exe",
+                ),
+                os.path.join(
+                    local, "Google", "Chrome", "Application", "chrome.exe"
+                ),
+                os.path.join(local, "Programs", "Opera", "opera.exe"),
+            ]
+        )
+    seen: set[str] = set()
+    result: list[str] = []
+    for candidate in candidates:
+        normalized = os.path.normcase(os.path.abspath(candidate))
+        if normalized in seen or not os.path.isfile(candidate):
+            continue
+        seen.add(normalized)
+        result.append(candidate)
+    return result
+
+
+def _open_browser(url: str) -> bool:
+    """Открыть локальный адрес, не полагаясь только на os.startfile."""
+    def launch(args: list[str]) -> bool:
+        try:
+            subprocess.Popen(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            return True
+        except OSError:
+            return False
+
+    if os.name == "nt":
+        args = _default_browser_args(url)
+        if args and launch(args):
+            return True
+    try:
+        if webbrowser.open(url):
+            return True
+    except Exception:
+        pass
+    if os.name == "nt":
+        for executable in _candidate_browsers():
+            if launch([executable, url]):
+                return True
+    return False
 
 
 def _error_page(title: str, message: str) -> str:
@@ -1009,11 +1150,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Сервис уже запущен:")
         print(f"  {url}")
         print("Открываю существующий экземпляр в браузере.")
-        if not args.no_browser:
-            try:
-                webbrowser.open(url)
-            except Exception:
-                print(f"Не удалось открыть браузер. Откройте {url} вручную.")
+        if not args.no_browser and not _open_browser(url):
+            print(f"Не удалось открыть браузер. Откройте {url} вручную.")
         return 0
     assert server is not None
     context.allowed_hosts = {
@@ -1023,11 +1161,10 @@ def main(argv: list[str] | None = None) -> int:
     print("Локальный сервис контентного конвейера запущен:")
     print(f"  {url}")
     print("Для остановки нажмите Ctrl+C или закройте это окно.")
-    if not args.no_browser:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            print(f"Не удалось открыть браузер автоматически. Откройте {url} вручную.")
+    if not args.no_browser and not _open_browser(url):
+        print(
+            f"Не удалось открыть браузер автоматически. Откройте {url} вручную."
+        )
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
