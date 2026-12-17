@@ -10,6 +10,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
@@ -21,6 +22,7 @@ from web_app import (  # noqa: E402
     WebHandler,
     WebServer,
     _browser_command_args,
+    _open_browser_for_server,
     create_context,
 )
 
@@ -133,8 +135,13 @@ class WebAppHttpTests(unittest.TestCase):
         health = json.loads(body)
         self.assertEqual(health["app"], "content-pipeline-web")
 
-        status, headers, page = self.request("GET", "/")
+        status, headers, page = self.request(
+            "GET", "/?browser_probe=probe-test-1"
+        )
         self.assertEqual(status, 200)
+        self.assertTrue(self.context.page_opened.is_set())
+        status, _headers, body = self.request("GET", "/api/health")
+        self.assertEqual(json.loads(body)["browser_probe"], "probe-test-1")
         self.assertIn("name=\"csrf-token\"", page)
         self.assertIn("id=\"brief-text\"", page)
         self.assertIn("id=\"provider\"", page)
@@ -316,6 +323,29 @@ class WebAppHttpTests(unittest.TestCase):
 
 
 class BrowserLaunchTests(unittest.TestCase):
+    def test_open_browser_falls_back_when_page_is_not_loaded(self) -> None:
+        context = create_context(ROOT)
+        context.page_opened.set()
+        calls: list[str] = []
+
+        def first() -> bool:
+            calls.append("first")
+            return True
+
+        def second() -> bool:
+            calls.append("second")
+            timer = threading.Timer(0.05, context.page_opened.set)
+            timer.daemon = True
+            timer.start()
+            return True
+
+        with patch("web_app._browser_attempts", return_value=[first, second]), patch(
+            "web_app.BROWSER_WAIT_SECONDS", 0.2
+        ):
+            _open_browser_for_server(context, "http://127.0.0.1:1/")
+        self.assertEqual(calls, ["first", "second"])
+        self.assertTrue(context.page_opened.is_set())
+
     def test_browser_command_arguments(self) -> None:
         url = "http://127.0.0.1:8765/"
         cases = [

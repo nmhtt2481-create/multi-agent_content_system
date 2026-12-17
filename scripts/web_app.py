@@ -20,12 +20,13 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from deepseek_backend import CUSTOM_PROVIDER_ID, API_KEY_ENV as DEEPSEEK_API_KEY_ENV
 from deepseek_backend import CUSTOM_API_KEY_ENV
@@ -61,6 +62,7 @@ APP_ID = "content-pipeline-web"
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_BRIEF_CHARS = 1 * 1024 * 1024
 MAX_OUTPUT_TAIL = 8000
+BROWSER_WAIT_SECONDS = 6.0
 DEFAULT_PORT = 8765
 _RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,127}$")
 
@@ -108,6 +110,8 @@ class AppContext:
     active_mode: str | None = None
     output_tail: str = ""
     exit_code: int | None = None
+    page_opened: threading.Event = field(default_factory=threading.Event)
+    browser_probe: str | None = None
 
     @property
     def briefs_dir(self) -> Path:
@@ -425,13 +429,13 @@ def _candidate_browsers() -> list[str]:
         candidates.extend(
             [
                 os.path.join(
-                    base, "Yandex", "YandexBrowser", "Application", "browser.exe"
-                ),
-                os.path.join(
                     base, "Google", "Chrome", "Application", "chrome.exe"
                 ),
                 os.path.join(
                     base, "Microsoft", "Edge", "Application", "msedge.exe"
+                ),
+                os.path.join(
+                    base, "Yandex", "YandexBrowser", "Application", "browser.exe"
                 ),
                 os.path.join(base, "Mozilla Firefox", "firefox.exe"),
                 os.path.join(base, "Opera", "opera.exe"),
@@ -441,14 +445,14 @@ def _candidate_browsers() -> list[str]:
         candidates.extend(
             [
                 os.path.join(
+                    local, "Google", "Chrome", "Application", "chrome.exe"
+                ),
+                os.path.join(
                     local,
                     "Yandex",
                     "YandexBrowser",
                     "Application",
                     "browser.exe",
-                ),
-                os.path.join(
-                    local, "Google", "Chrome", "Application", "chrome.exe"
                 ),
                 os.path.join(local, "Programs", "Opera", "opera.exe"),
             ]
@@ -464,34 +468,95 @@ def _candidate_browsers() -> list[str]:
     return result
 
 
-def _open_browser(url: str) -> bool:
-    """Открыть локальный адрес, не полагаясь только на os.startfile."""
-    def launch(args: list[str]) -> bool:
-        try:
-            subprocess.Popen(
-                args,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-            )
-            return True
-        except OSError:
-            return False
+def _launch_browser_args(args: list[str]) -> bool:
+    try:
+        subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        return True
+    except OSError:
+        return False
 
+
+def _browser_attempts(url: str) -> list[Any]:
+    """Способы открыть адрес по очереди: браузер по умолчанию, затем другие."""
+    attempts: list[Any] = []
     if os.name == "nt":
         args = _default_browser_args(url)
-        if args and launch(args):
-            return True
-    try:
-        if webbrowser.open(url):
-            return True
-    except Exception:
-        pass
-    if os.name == "nt":
+        if args:
+            attempts.append(
+                lambda command=args: _launch_browser_args(command)
+            )
         for executable in _candidate_browsers():
-            if launch([executable, url]):
+            name = os.path.basename(executable).lower()
+            command = [executable]
+            if name in ("browser.exe", "chrome.exe", "msedge.exe", "opera.exe"):
+                command.append("--new-window")
+            command.append(url)
+            attempts.append(
+                lambda args=command: _launch_browser_args(args)
+            )
+
+    def via_webbrowser() -> bool:
+        try:
+            return bool(webbrowser.open(url))
+        except Exception:
+            return False
+
+    attempts.append(via_webbrowser)
+    return attempts
+
+
+def _open_browser(url: str) -> bool:
+    """Открыть адрес, не полагаясь только на os.startfile."""
+    for attempt in _browser_attempts(url):
+        if attempt():
+            return True
+    return False
+
+
+def _open_browser_for_server(context: AppContext, url: str) -> None:
+    """Открыть браузер и убедиться, что он действительно загрузил страницу."""
+    context.page_opened.clear()
+    for attempt in _browser_attempts(url):
+        try:
+            started = bool(attempt())
+        except Exception:
+            started = False
+        if not started:
+            continue
+        if context.page_opened.wait(BROWSER_WAIT_SECONDS):
+            return
+    print(
+        f"Не удалось открыть браузер автоматически. Откройте {url} вручную.",
+        flush=True,
+    )
+
+
+def _open_browser_for_existing(port: int, url: str) -> bool:
+    """Открыть браузер для уже работающего экземпляра и проверить загрузку."""
+    health = _health_payload(port)
+    if not isinstance(health, dict) or "browser_probe" not in health:
+        return False
+    probe = secrets.token_urlsafe(18)
+    probe_url = f"{url}?browser_probe={probe}"
+    for attempt in _browser_attempts(probe_url):
+        try:
+            started = bool(attempt())
+        except Exception:
+            started = False
+        if not started:
+            continue
+        deadline = time.monotonic() + BROWSER_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            payload = _health_payload(port)
+            if isinstance(payload, dict) and payload.get("browser_probe") == probe:
                 return True
+            time.sleep(0.2)
     return False
 
 
@@ -812,6 +877,14 @@ class WebHandler(BaseHTTPRequestHandler):
             self._send_bytes(204, b"", "image/x-icon")
             return
         if path in ("/", "/index.html"):
+            context.page_opened.set()
+            probe_values = parse_qs(parsed.query).get("browser_probe")
+            if probe_values:
+                probe = probe_values[0].strip()
+                if probe and len(probe) <= 128 and re.fullmatch(
+                    r"[A-Za-z0-9_-]+", probe
+                ):
+                    context.browser_probe = probe
             try:
                 page = _render_page(context)
             except (OSError, ModelSelectionError, PipelineCommonError) as exc:
@@ -822,7 +895,12 @@ class WebHandler(BaseHTTPRequestHandler):
         if path == "/api/health":
             self._send_json(
                 200,
-                {"ok": True, "app": APP_ID, "version": ORCHESTRATOR_VERSION},
+                {
+                    "ok": True,
+                    "app": APP_ID,
+                    "version": ORCHESTRATOR_VERSION,
+                    "browser_probe": context.browser_probe,
+                },
             )
             return
         if path == "/api/brief-template":
@@ -1093,7 +1171,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _existing_app(port: int) -> bool:
+def _health_payload(port: int) -> dict[str, Any] | None:
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
     try:
         connection.request(
@@ -1104,12 +1182,17 @@ def _existing_app(port: int) -> bool:
         response = connection.getresponse()
         data = response.read(4096)
         if response.status != 200:
-            return False
+            return None
         payload = json.loads(data.decode("utf-8"))
     except (OSError, ValueError, http.client.HTTPException):
-        return False
+        return None
     finally:
         connection.close()
+    return payload if isinstance(payload, dict) else None
+
+
+def _existing_app(port: int) -> bool:
+    payload = _health_payload(port)
     return isinstance(payload, dict) and payload.get("app") == APP_ID
 
 
@@ -1150,8 +1233,12 @@ def main(argv: list[str] | None = None) -> int:
         print("Сервис уже запущен:")
         print(f"  {url}")
         print("Открываю существующий экземпляр в браузере.")
-        if not args.no_browser and not _open_browser(url):
-            print(f"Не удалось открыть браузер. Откройте {url} вручную.")
+        if not args.no_browser and not _open_browser_for_existing(port, url):
+            print(
+                "Не удалось открыть браузер. Если сервис был запущен до "
+                "обновления, закройте его окно и запустите start.bat снова."
+            )
+            print(f"Либо откройте {url} вручную.")
         return 0
     assert server is not None
     context.allowed_hosts = {
@@ -1161,10 +1248,13 @@ def main(argv: list[str] | None = None) -> int:
     print("Локальный сервис контентного конвейера запущен:")
     print(f"  {url}")
     print("Для остановки нажмите Ctrl+C или закройте это окно.")
-    if not args.no_browser and not _open_browser(url):
-        print(
-            f"Не удалось открыть браузер автоматически. Откройте {url} вручную."
-        )
+    if not args.no_browser:
+        threading.Thread(
+            target=_open_browser_for_server,
+            args=(context, url),
+            daemon=True,
+            name="browser-open",
+        ).start()
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
