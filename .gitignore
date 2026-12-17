@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.venv/
+.venv-*/
+.tmp/
+
+# Runtime logs (the web service keeps its internal run index here)
+logs/
+
+# Local secrets and environment
+.env
+.env.*
+
+# Tests leave temporary project copies here if a run is interrupted
+tests/.work-*/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

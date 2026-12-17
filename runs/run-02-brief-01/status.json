@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "run_id": "run-02-brief-01",
+  "status": "needs_human",
+  "stage": "escalate",
+  "iteration": 3,
+  "created_at": "2026-12-17T15:58:41.224Z",
+  "updated_at": "2026-12-17T16:01:48.816Z",
+  "last_event_id": 11,
+  "last_event_hash": "9fa458cf3d3b6e6c556088bbfb5354ddc582dfaf7348373c6ba6b6dd55a0dbd3",
+  "reason_code": "iteration_limit_reached",
+  "reason_text": "Исчерпан лимит правок: 2."
+}

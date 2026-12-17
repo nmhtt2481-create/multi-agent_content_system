@@ -1,0 +1,353 @@
+# Контракт процесса для MVP.
+# Изменения этого файла, ролей, рубрики, чек-листа, лимитов, схем и шаблонов отчётов
+# не должны менять уже начатые запуски: их входы заморожены в runs/<run_id>/inputs/.
+schema_version: "1.0"
+pipeline_id: "content-pipeline"
+pipeline_version: "1.0.0"
+language: "ru"
+
+references:
+  rubric:
+    version: "1"
+    path: "config/rubric.v1.md"
+  safety_checklist:
+    version: "1"
+    path: "config/safety-checklist.md"
+  limits:
+    version: "1"
+    path: "config/limits.yaml"
+  roles:
+    author:
+      version: "1"
+      path: "config/roles/author.md"
+    verifier:
+      version: "1"
+      path: "config/roles/verifier.md"
+
+# Перед первым вызовом модели все перечисленные файлы копируются в inputs/
+# и для каждого фиксируется SHA-256 в manifest.json.
+inputs:
+  freeze_before_first_model_call: true
+  directory: "inputs"
+  hash_algorithm: "sha256"
+  required:
+    - id: "brief"
+      source: "briefs/{brief_id}.md"
+      snapshot: "brief.md"
+      version_source: "brief_frontmatter"
+    - id: "rubric"
+      source: "config/rubric.v1.md"
+      snapshot: "rubric.md"
+      version: "1"
+    - id: "safety_checklist"
+      source: "config/safety-checklist.md"
+      snapshot: "safety-checklist.md"
+      version: "1"
+    - id: "limits"
+      source: "config/limits.yaml"
+      snapshot: "limits.yaml"
+      version: "1"
+    - id: "pipeline"
+      source: "config/pipeline.yaml"
+      snapshot: "pipeline.yaml"
+      version: "1.0.0"
+    - id: "author_role"
+      source: "config/roles/author.md"
+      snapshot: "roles/author.md"
+      version: "1"
+    - id: "verifier_role"
+      source: "config/roles/verifier.md"
+      snapshot: "roles/verifier.md"
+      version: "1"
+    - id: "schema_manifest"
+      source: "schemas/manifest.schema.json"
+      snapshot: "schemas/manifest.schema.json"
+      version: "1.0"
+    - id: "schema_status"
+      source: "schemas/status.schema.json"
+      snapshot: "schemas/status.schema.json"
+      version: "1.0"
+    - id: "schema_safety_gate"
+      source: "schemas/safety-gate.schema.json"
+      snapshot: "schemas/safety-gate.schema.json"
+      version: "1.0"
+    - id: "schema_verdict"
+      source: "schemas/verdict.schema.json"
+      snapshot: "schemas/verdict.schema.json"
+      version: "1.0"
+    - id: "schema_approval"
+      source: "schemas/approval.schema.json"
+      snapshot: "schemas/approval.schema.json"
+      version: "1.0"
+    - id: "schema_log_entry"
+      source: "schemas/log-entry.schema.json"
+      snapshot: "schemas/log-entry.schema.json"
+      version: "1.0"
+    - id: "template_safety_gate_report"
+      source: "templates/safety-gate.md"
+      snapshot: "templates/safety-gate.md"
+      version: "1"
+    - id: "template_review_report"
+      source: "templates/review-report.md"
+      snapshot: "templates/review-report.md"
+      version: "1"
+
+# Агенты не получают ключи и не выбирают провайдера сами.
+# Провайдер и модель для каждой роли берутся из selection_file после проверки
+# по registry_file и записываются в manifest.json при старте запуска.
+# API-ключи в этих файлах не хранятся и передаются через окружение исполнителя.
+models:
+  binding_source: "selection_file"
+  registry_file: "config/model-registry.json"
+  selection_file: "config/model-selection.json"
+  missing_binding_fails_preflight: true
+  exact_ids_required_in_manifest: true
+  policy:
+    prefer_distinct_models: true
+    same_model_allowed: true
+    separate_context_per_role: true
+  author:
+    generation:
+      temperature: 0.7
+      max_output_tokens: 4096
+      thinking: "disabled"
+  verifier:
+    generation:
+      temperature: 0.0
+      max_output_tokens: 16384
+      thinking: "enabled"
+
+# Пакет источников является частью брифа. У агентов нет живого веб-доступа:
+# и автор, и проверяющий работают с одним и тем же замороженным текстом.
+source_pack:
+  fixed: true
+  location: "inputs/brief.md"
+  identifiers: "S1..S5"
+  citation_notation: "[S#]"
+  agents_have_live_web_access: false
+  author_may_use_sources_outside_pack: false
+  required_fields:
+    - "id"
+    - "title"
+    - "publisher"
+    - "url"
+    - "retrieved_at"
+    - "excerpt"
+  count_limits_ref: "config/limits.yaml"
+
+# Разделение обязанностей: агенты только возвращают результат,
+# файловую систему изменяет исключительно оркестратор.
+isolation:
+  filesystem_writer: "orchestrator"
+  agent_filesystem_access: false
+  agent_network_access: false
+  agent_result_transport: "structured_response_to_orchestrator"
+  hidden_reasoning:
+    forwarded_to_other_agent: false
+    saved_in_artifacts: false
+  author:
+    receives:
+      - "inputs/brief.md"
+      - "inputs/rubric.md"
+      - "inputs/safety-checklist.md"
+      - "constraints from safety/intake-gate.json"
+      - "own previous draft and verifier feedback when revising"
+      - "objective metrics supplied by the orchestrator when revising"
+    never_receives:
+      - "audit/run.jsonl"
+      - "system/**"
+      - "final/**"
+  verifier:
+    receives:
+      - "inputs/brief.md"
+      - "inputs/rubric.md"
+      - "inputs/safety-checklist.md"
+      - "inputs/schemas/safety-gate.schema.json"
+      - "inputs/schemas/verdict.schema.json"
+      - "inputs/templates/safety-gate.md"
+      - "inputs/templates/review-report.md"
+      - "current author draft"
+      - "constraints from safety/intake-gate.json when reviewing drafts"
+      - "previous verifier reviews and verdicts when reviewing a revision"
+      - "objective metrics supplied by the orchestrator"
+      - "run metadata supplied by the orchestrator: run_id, iteration, draft_sha256, timestamps"
+    never_receives:
+      - "author/notes/**"
+      - "audit/run.jsonl"
+      - "system/**"
+      - "final/**"
+
+# producer — кто создаёт содержание. Запись файлов всегда выполняет оркестратор.
+artifacts:
+  manifest:
+    path: "manifest.json"
+    schema: "schemas/manifest.schema.json"
+    producer: "orchestrator"
+  status:
+    path: "status.json"
+    schema: "schemas/status.schema.json"
+    producer: "orchestrator"
+  safety_gate:
+    decision: "safety/intake-gate.json"
+    decision_schema: "schemas/safety-gate.schema.json"
+    report: "safety/intake-gate.md"
+    report_template: "templates/safety-gate.md"
+    producer: "verifier"
+  author_draft:
+    path: "author/drafts/iteration-{iteration:02d}.md"
+    producer: "author"
+  verifier_review:
+    report: "verifier/reviews/iteration-{iteration:02d}.md"
+    report_template: "templates/review-report.md"
+    verdict: "verifier/verdicts/iteration-{iteration:02d}.json"
+    verdict_schema: "schemas/verdict.schema.json"
+    producer: "verifier"
+  final_draft:
+    path: "final/approved-draft.md"
+    producer: "orchestrator"
+  approval:
+    path: "final/approval.json"
+    schema: "schemas/approval.schema.json"
+    producer: "orchestrator"
+  audit_log:
+    path: "audit/run.jsonl"
+    entry_schema: "schemas/log-entry.schema.json"
+    producer: "orchestrator"
+  execution_metadata:
+    path: "system/execution-metadata.json"
+    producer: "orchestrator"
+  errors:
+    directory: "system/errors"
+    producer: "orchestrator"
+
+statuses:
+  initial: "queued"
+  values:
+    - "queued"
+    - "running"
+    - "needs_revision"
+    - "approved"
+    - "needs_human"
+    - "failed"
+    - "cancelled"
+  terminal:
+    - "approved"
+    - "needs_human"
+    - "failed"
+    - "cancelled"
+  transitions:
+    queued: ["running", "failed", "cancelled"]
+    running: ["needs_revision", "approved", "needs_human", "failed", "cancelled"]
+    needs_revision: ["running", "needs_human", "failed", "cancelled"]
+    approved: []
+    needs_human: []
+    failed: []
+    cancelled: []
+  notes:
+    - "approved допустим только после записи final/approved-draft.md и final/approval.json."
+    - "failed — техническая ошибка, needs_human — требуется решение человека."
+    - "needs_revision выставляется после вердикта revision_required, пока лимит правок не исчерпан; перед запуском author_revision оркестратор переводит статус в running."
+
+workflow:
+  stages:
+    - id: "intake"
+      actor: "orchestrator"
+      actions:
+        - "freeze_inputs_and_hashes"
+        - "resolve_model_bindings"
+        - "validate_required_inputs"
+        - "initialize_manifest_status_and_audit"
+      next: "safety_gate"
+
+    - id: "safety_gate"
+      actor: "verifier"
+      consumes_iteration: false
+      outputs: ["safety_gate"]
+      transitions:
+        safe: "author_draft"
+        safe_with_constraints: "author_draft"
+        needs_human: "escalate"
+        reject: "cancel"
+
+    - id: "author_draft"
+      actor: "author"
+      initial_iteration: 1
+      outputs: ["author_draft"]
+      next: "verifier_review"
+
+    - id: "verifier_review"
+      actor: "verifier"
+      outputs: ["verifier_review"]
+      transitions:
+        approved: "finalize"
+        revision_required: "iteration_router"
+        needs_human: "escalate"
+
+    - id: "iteration_router"
+      actor: "orchestrator"
+      rule: "Разрешить ещё одну правку, только если число уже выполненных правок меньше max_revisions."
+      transitions:
+        revision_allowed: "author_revision"
+        revision_limit_reached: "escalate"
+
+    - id: "author_revision"
+      actor: "author"
+      iteration_increment: 1
+      outputs: ["author_draft"]
+      next: "verifier_review"
+
+    - id: "finalize"
+      actor: "orchestrator"
+      preconditions:
+        - "Текущий вердикт проверяющего: approved."
+      actions:
+        - "write_final_artifacts"
+        - "write_approval_with_draft_sha256"
+        - "set_status_approved"
+      outputs: ["final_draft", "approval"]
+
+    - id: "escalate"
+      actor: "orchestrator"
+      actions:
+        - "set_status_needs_human"
+        - "record_reason_in_audit"
+
+    - id: "cancel"
+      actor: "orchestrator"
+      actions:
+        - "set_status_cancelled"
+        - "record_reason_in_audit"
+
+# Объективные метрики считает оркестратор, чтобы модель не «угадывала» число слов.
+objective_metrics:
+  computed_by: "orchestrator"
+  word_count:
+    definition_ref: "config/limits.yaml#deliverable.word_count"
+    supplied_to: ["verifier"]
+    supplied_to_author_on_revision: true
+
+audit:
+  writer: "orchestrator"
+  format: "jsonl"
+  append_only: true
+  sequential_event_ids: true
+  hash_chain:
+    enabled: true
+    algorithm: "sha256"
+    previous_hash_field: "previous_hash"
+    event_hash_field: "event_hash"
+  exclude:
+    - "api_keys"
+    - "hidden_reasoning"
+
+failure_policy:
+  technical_error: "failed"
+  ambiguous_decision: "needs_human"
+  safety_gate_reject: "cancelled"
+  critical_safety_violation: "needs_human"
+  iteration_limit_reached: "needs_human"
+  retry_policy_ref: "config/limits.yaml#model_calls"
+  resume:
+    strategy: "resume_from_last_completed_stage"
+    rerun_incomplete_stage_allowed: true
+    overwrite_completed_artifacts: false

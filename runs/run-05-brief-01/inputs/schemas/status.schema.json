@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Состояние запуска контентного конвейера",
+  "description": "Текущее изменяемое состояние запуска. Не является историей: история хранится в audit/run.jsonl. last_event_id и last_event_hash привязывают состояние к последнему событию журнала.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "status",
+    "stage",
+    "iteration",
+    "created_at",
+    "updated_at",
+    "last_event_id",
+    "last_event_hash",
+    "reason_code",
+    "reason_text"
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "reasonCode": {
+      "type": ["string", "null"],
+      "enum": [
+        null,
+        "preflight_failed",
+        "technical_error",
+        "safety_reject",
+        "manual_cancel",
+        "policy_block",
+        "verifier_requested_human",
+        "critical_safety_violation",
+        "iteration_limit_reached",
+        "ambiguous_decision",
+        "other"
+      ]
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{2,127}$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "needs_revision",
+        "approved",
+        "needs_human",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "intake",
+        "safety_gate",
+        "author_draft",
+        "verifier_review",
+        "iteration_router",
+        "author_revision",
+        "finalize",
+        "escalate",
+        "cancel"
+      ],
+      "description": "Последний активный или достигнутый этап workflow."
+    },
+    "iteration": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "0 до первого черновика; затем номер последнего черновика."
+    },
+    "created_at": {
+      "$ref": "#/$defs/utcTimestamp"
+    },
+    "updated_at": {
+      "$ref": "#/$defs/utcTimestamp"
+    },
+    "last_event_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "last_event_hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "reason_code": {
+      "$ref": "#/$defs/reasonCode"
+    },
+    "reason_text": {
+      "type": ["string", "null"]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": ["failed", "needs_human", "cancelled"]
+          }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "reason_code": {
+            "type": "string"
+          },
+          "reason_text": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  ]
+}

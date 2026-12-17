@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{CSRF_TOKEN}}">
+  <title>Контентный конвейер</title>
+  <style>
+    :root {
+      --bg: #f3efe6;
+      --bg-deep: #e7e0d2;
+      --panel: #fffdf9;
+      --ink: #1e2933;
+      --muted: #6b7680;
+      --line: #e3dccf;
+      --accent: #0f766e;
+      --accent-dark: #0a5b55;
+      --accent-soft: #e2f2ef;
+      --ok: #157347;
+      --ok-soft: #e6f4eb;
+      --warn: #a15c06;
+      --warn-soft: #fdf2e3;
+      --error: #b42318;
+      --error-soft: #fdecea;
+      --radius: 16px;
+      --shadow: 0 18px 50px rgba(61, 50, 31, 0.09);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      font: 15px/1.55 "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+      background:
+        radial-gradient(circle at 8% 0%, rgba(15, 118, 110, 0.11), transparent 34rem),
+        radial-gradient(circle at 100% 18%, rgba(198, 130, 42, 0.12), transparent 30rem),
+        linear-gradient(180deg, var(--bg) 0%, #f7f4ee 48%, var(--bg-deep) 100%);
+      min-height: 100vh;
+    }
+    .topbar {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 22px 24px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark {
+      width: 38px; height: 38px; border-radius: 11px;
+      display: grid; place-items: center;
+      background: var(--accent); color: #fff;
+      font-weight: 700; font-size: 19px;
+      box-shadow: 0 8px 18px rgba(15, 118, 110, 0.28);
+    }
+    .brand-name { font-weight: 700; letter-spacing: 0.01em; }
+    .brand-sub { color: var(--muted); font-size: 12px; }
+    .local-note {
+      color: var(--muted); font-size: 12px; border: 1px solid var(--line);
+      background: rgba(255, 253, 249, 0.66); border-radius: 999px;
+      padding: 6px 12px; white-space: nowrap;
+    }
+    .layout {
+      max-width: 1240px;
+      margin: 20px auto 44px;
+      padding: 0 24px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.08fr) minmax(360px, 0.92fr);
+      gap: 20px;
+      align-items: start;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 26px;
+    }
+    .form-panel h1 { margin: 0 0 6px; font-size: clamp(24px, 2.6vw, 32px); line-height: 1.15; }
+    .lead { color: var(--muted); margin: 0 0 8px; max-width: 62ch; }
+    .step { padding: 18px 0; border-top: 1px solid var(--line); }
+    .step:first-of-type { border-top: 0; }
+    .step-head { display: flex; align-items: flex-start; gap: 11px; margin-bottom: 11px; }
+    .num {
+      flex: 0 0 auto; width: 27px; height: 27px; border-radius: 50%;
+      display: grid; place-items: center;
+      background: var(--accent-soft); color: var(--accent-dark);
+      font-weight: 700; font-size: 13px;
+    }
+    .step h2 { margin: 1px 0 2px; font-size: 16px; }
+    .step-head p { margin: 0; color: var(--muted); font-size: 13px; }
+    .dropzone {
+      border: 1.5px dashed #c8bead;
+      border-radius: 12px;
+      background: #fbf8f2;
+      padding: 15px 16px;
+      text-align: center;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone.drag { border-color: var(--accent); background: var(--accent-soft); }
+    .dropzone p { margin: 0 0 3px; }
+    .dropzone small { color: var(--muted); }
+    .link {
+      color: var(--accent-dark); background: none; border: 0; padding: 0;
+      font: inherit; cursor: pointer; text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .link:hover { color: var(--accent); }
+    textarea, input[type="text"], input[type="password"], input[type="url"], select {
+      width: 100%;
+      border: 1px solid #d6cebf;
+      border-radius: 10px;
+      background: #fffefb;
+      color: var(--ink);
+      font: inherit;
+      padding: 10px 12px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    textarea:focus, input:focus, select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.13);
+    }
+    textarea:disabled, input:disabled, select:disabled {
+      background: #f2eee6; color: #98a0a7; cursor: not-allowed;
+    }
+    textarea { min-height: 190px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; line-height: 1.5; margin-top: 10px; }
+    .field { margin-bottom: 12px; }
+    .field:last-child { margin-bottom: 0; }
+    .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; }
+    .hint { color: var(--muted); font-size: 12.5px; margin: 5px 0 0; }
+    .tiny { font-size: 12px; color: var(--muted); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .brief-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+    .preflight { font-size: 12.5px; color: var(--muted); min-height: 19px; margin: 5px 0 0; }
+    .preflight.ok { color: var(--ok); }
+    .preflight.bad { color: var(--error); }
+    .provider-note { background: #f8f5ee; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+    .checkrow { display: flex; align-items: flex-start; gap: 9px; margin-top: 10px; }
+    .checkrow input { margin-top: 3px; accent-color: var(--accent); width: 16px; height: 16px; }
+    .checkrow label { font-size: 13.5px; }
+    .actions { display: flex; align-items: center; gap: 14px; margin-top: 20px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border-radius: 11px; border: 1px solid transparent;
+      padding: 11px 18px; font: inherit; font-weight: 650;
+      cursor: pointer; text-decoration: none; transition: transform 0.1s, background 0.15s, box-shadow 0.15s;
+      white-space: nowrap;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 8px 18px rgba(15, 118, 110, 0.25); }
+    .btn-primary:hover { background: var(--accent-dark); }
+    .btn-secondary { background: #fffefb; color: var(--ink); border-color: #cdc4b4; }
+    .btn-secondary:hover { background: #f6f1e7; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
+    .btn-wide { min-width: 150px; }
+    .error-box {
+      background: var(--error-soft); color: #7c1d15; border: 1px solid #f4c7c2;
+      border-radius: 10px; padding: 10px 12px; font-size: 13.5px; margin-top: 12px;
+    }
+    .status-panel { position: sticky; top: 18px; }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+    .panel-head h2 { margin: 0; font-size: 19px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 7px;
+      border-radius: 999px; padding: 5px 11px;
+      font-size: 12px; font-weight: 650;
+      background: #f0ece3; color: var(--muted); white-space: nowrap;
+    }
+    .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .badge.running { background: var(--accent-soft); color: var(--accent-dark); }
+    .badge.running::before { animation: pulse 1.2s ease-in-out infinite; }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.warn { background: var(--warn-soft); color: var(--warn); }
+    .badge.error { background: var(--error-soft); color: var(--error); }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .run-title { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+    .status-detail { margin: 12px 0 0; min-height: 21px; font-size: 13.5px; }
+    .status-reason { margin: 10px 0 0; background: var(--warn-soft); border: 1px solid #f0d5ac; border-radius: 10px; padding: 10px 12px; font-size: 13px; color: #683b04; }
+    .status-reason.error { background: var(--error-soft); border-color: #f4c7c2; color: #7c1d15; }
+    .progress-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin: 16px 0 0; }
+    .progress-step { border-top: 3px solid #e6dfd2; padding-top: 8px; color: var(--muted); font-size: 11.5px; line-height: 1.3; }
+    .progress-step.done { border-top-color: var(--accent); color: var(--accent-dark); }
+    .progress-step.current { border-top-color: var(--accent); color: var(--ink); }
+    .progress-step.current .dot { display: inline-block; width: 6px; height: 6px; background: var(--accent); border-radius: 50%; margin-right: 4px; animation: pulse 1.2s ease-in-out infinite; }
+    .empty-hint { margin: 18px 0 0; color: var(--muted); font-size: 13.5px; background: #f8f5ee; border: 1px dashed var(--line); border-radius: 11px; padding: 14px; }
+    .resume-box { margin-top: 14px; background: var(--warn-soft); border: 1px solid #f0d5ac; border-radius: 11px; padding: 12px 14px; }
+    .resume-box p { margin: 0 0 9px; font-size: 13px; color: #683b04; }
+    .result-section { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 16px; }
+    .result-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .result-head h3 { margin: 0; font-size: 16px; }
+    .result-actions { display: flex; gap: 8px; align-items: center; }
+    .result-actions .btn { padding: 8px 13px; font-size: 13px; }
+    pre.result-text {
+      margin: 12px 0 0; padding: 14px; border-radius: 11px;
+      background: #fbfaf6; border: 1px solid var(--line);
+      white-space: pre-wrap; word-wrap: break-word;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 13px; line-height: 1.55;
+      max-height: 520px; overflow: auto;
+    }
+    details.log-details { margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+    details.log-details summary { cursor: pointer; }
+    details.log-details pre { margin: 8px 0 0; background: #f6f2ea; border: 1px solid var(--line); border-radius: 9px; padding: 10px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; font-size: 11.5px; }
+    .hidden { display: none !important; }
+    .logo-note { color: var(--muted); font-size: 12.5px; margin-top: 16px; }
+    @media (max-width: 920px) {
+      .layout { grid-template-columns: 1fr; padding: 0 16px; }
+      .topbar { padding: 18px 16px 0; }
+      .panel { padding: 20px; }
+      .status-panel { position: static; }
+      .local-note { display: none; }
+    }
+    @media (max-width: 560px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      .progress-steps { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">К</div>
+      <div>
+        <div class="brand-name">Контентный конвейер</div>
+        <div class="brand-sub">автор → проверяющий → готовый черновик</div>
+      </div>
+    </div>
+    <div class="local-note">локально · 127.0.0.1 · ключи не сохраняются</div>
+  </header>
+
+  <main class="layout">
+    <section class="panel form-panel" aria-labelledby="page-title">
+      <h1 id="page-title">Статья по брифу</h1>
+      <p class="lead">Загрузите бриф, выберите модели и запустите конвейер. Результат можно посмотреть и скачать в формате Markdown.</p>
+
+      <div class="step">
+        <div class="step-head">
+          <span class="num">1</span>
+          <div>
+            <h2>Бриф</h2>
+            <p id="word-count-hint">Файл .md с YAML-шапкой, темой и пакетом источников.</p>
+          </div>
+        </div>
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Загрузить бриф">
+          <input type="file" id="brief-file" accept=".md,.markdown,text/markdown,text/plain" hidden>
+          <p>Перетащите файл сюда или <button type="button" class="link" id="choose-brief">выберите на компьютере</button></p>
+          <small>Можно вставить текст брифа в поле ниже</small>
+        </div>
+        <textarea id="brief-text" spellcheck="false" placeholder="Сюда можно вставить содержимое брифа целиком — вместе с YAML-шапкой..." aria-label="Текст брифа"></textarea>
+        <div class="brief-row">
+          <button type="button" class="link" id="preflight-btn">Проверить бриф</button>
+          <a class="link" href="/api/brief-template">Скачать шаблон брифа</a>
+        </div>
+        <p class="preflight" id="preflight-status" aria-live="polite"></p>
+      </div>
+
+      <div class="step">
+        <div class="step-head">
+          <span class="num">2</span>
+          <div>
+            <h2>Модели</h2>
+            <p>Провайдер и модели для автора и проверяющего.</p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="provider">Провайдер</label>
+          <select id="provider"></select>
+        </div>
+        <div id="base-url-field" class="field hidden">
+          <label for="base-url">Базовый адрес API</label>
+          <input id="base-url" type="url" autocomplete="off" placeholder="https://openrouter.ai/api/v1">
+          <p class="hint">Адрес OpenAI-совместимого API. Обычно достаточно адреса до <code>/chat/completions</code>.</p>
+        </div>
+        <div id="known-models" class="grid-2">
+          <div class="field">
+            <label for="author-model">Модель автора</label>
+            <select id="author-model"></select>
+          </div>
+          <div class="field">
+            <label for="verifier-model">Модель проверяющего</label>
+            <select id="verifier-model"></select>
+          </div>
+        </div>
+        <div id="custom-models" class="grid-2 hidden">
+          <div class="field">
+            <label for="author-model-custom">Модель автора</label>
+            <input id="author-model-custom" type="text" autocomplete="off" placeholder="например, provider/model-name">
+          </div>
+          <div class="field">
+            <label for="verifier-model-custom">Модель проверяющего</label>
+            <input id="verifier-model-custom" type="text" autocomplete="off" placeholder="например, provider/model-name">
+          </div>
+        </div>
+        <p class="hint provider-note" id="provider-hint"></p>
+      </div>
+
+      <div class="step">
+        <div class="step-head">
+          <span class="num">3</span>
+          <div>
+            <h2>Ключ API</h2>
+            <p>Ключ передаётся только дочернему процессу на время запуска.</p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="api-key">Ключ API</label>
+          <input id="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте ключ">
+          <p class="hint">Ключ не записывается в файлы, манифест, аудит и логи. После перезагрузки страницы его нужно ввести заново.</p>
+        </div>
+        <div class="checkrow">
+          <input type="checkbox" id="demo-mode">
+          <label for="demo-mode">Запустить без ключа — демо-режим на заглушках</label>
+        </div>
+        <p class="hint" id="mode-hint">Демо-режим не обращается к ИИ и подходит, чтобы проверить работу сервиса.</p>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="btn btn-primary btn-wide" id="start-btn">Запустить</button>
+        <span class="tiny">Результат появится справа</span>
+      </div>
+      <div class="error-box hidden" id="form-error" role="alert"></div>
+      <p class="logo-note">Текст создаётся ИИ и проходит проверку по рубрике. Перед публикацией его стоит прочитать человеку.</p>
+    </section>
+
+    <aside class="panel status-panel" aria-labelledby="status-heading">
+      <div class="panel-head">
+        <h2 id="status-heading">Ход работы</h2>
+        <span class="badge" id="status-badge">Пока не запущен</span>
+      </div>
+      <p class="run-title" id="run-title"></p>
+      <p class="status-detail" id="status-detail" aria-live="polite"></p>
+      <div class="progress-steps" aria-hidden="true">
+        <div class="progress-step" data-stage-index="0"><span class="dot"></span>Безопасность</div>
+        <div class="progress-step" data-stage-index="1"><span class="dot"></span>Черновик</div>
+        <div class="progress-step" data-stage-index="2"><span class="dot"></span>Проверка</div>
+        <div class="progress-step" data-stage-index="3"><span class="dot"></span>Итог</div>
+      </div>
+      <p class="status-reason hidden" id="status-reason"></p>
+      <div class="resume-box hidden" id="resume-box">
+        <p id="resume-note">Запуск был прерван. Его можно продолжить с последнего завершённого этапа.</p>
+        <button type="button" class="btn btn-secondary" id="resume-btn">Продолжить</button>
+      </div>
+      <details class="log-details hidden" id="log-details">
+        <summary>Технический вывод</summary>
+        <pre id="output-tail"></pre>
+      </details>
+      <section class="result-section hidden" id="result-section" aria-labelledby="result-heading">
+        <div class="result-head">
+          <h3 id="result-heading">Готовый черновик</h3>
+          <div class="result-actions">
+            <button type="button" class="btn btn-secondary" id="copy-btn">Копировать</button>
+            <a class="btn btn-primary" id="download-link" href="#" download>Скачать .md</a>
+          </div>
+        </div>
+        <pre class="result-text" id="result-text"></pre>
+      </section>
+      <p class="empty-hint" id="empty-hint">Заполните бриф слева, выберите модели и нажмите «Запустить». Здесь появится ход работы и готовый текст.</p>
+    </aside>
+  </main>
+
+  <script id="bootstrap" type="application/json">{{BOOTSTRAP_JSON}}</script>
+  <script>
+    (function () {
+      "use strict";
+
+      const bootstrap = JSON.parse(document.getElementById("bootstrap").textContent);
+      const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+      const registry = bootstrap.registry;
+      const savedSelection = bootstrap.selection || {};
+
+      const el = (id) => document.getElementById(id);
+      const briefText = el("brief-text");
+      const briefFile = el("brief-file");
+      const dropzone = el("dropzone");
+      const preflightStatus = el("preflight-status");
+      const providerSelect = el("provider");
+      const baseUrlField = el("base-url-field");
+      const baseUrlInput = el("base-url");
+      const knownModels = el("known-models");
+      const customModels = el("custom-models");
+      const authorModelSelect = el("author-model");
+      const verifierModelSelect = el("verifier-model");
+      const authorModelCustom = el("author-model-custom");
+      const verifierModelCustom = el("verifier-model-custom");
+      const providerHint = el("provider-hint");
+      const apiKeyInput = el("api-key");
+      const demoMode = el("demo-mode");
+      const modeHint = el("mode-hint");
+      const startBtn = el("start-btn");
+      const formError = el("form-error");
+      const statusBadge = el("status-badge");
+      const runTitle = el("run-title");
+      const statusDetail = el("status-detail");
+      const statusReason = el("status-reason");
+      const progressSteps = Array.from(document.querySelectorAll(".progress-step"));
+      const resumeBox = el("resume-box");
+      const resumeBtn = el("resume-btn");
+      const logDetails = el("log-details");
+      const outputTail = el("output-tail");
+      const resultSection = el("result-section");
+      const resultText = el("result-text");
+      const downloadLink = el("download-link");
+      const copyBtn = el("copy-btn");
+      const emptyHint = el("empty-hint");
+
+      const TERMINAL = ["approved", "needs_human", "failed", "cancelled"];
+      let currentRunId = null;
+      let pollTimer = null;
+      let pollSeq = 0;
+      let preflightTimer = null;
+      let preflightSeq = 0;
+      let resultLoadedFor = null;
+
+      if (bootstrap.word_count && bootstrap.word_count.min && bootstrap.word_count.max) {
+        el("word-count-hint").textContent =
+          "Файл .md с YAML-шапкой и источниками. Объём по брифу: " +
+          bootstrap.word_count.min + "–" + bootstrap.word_count.max + " слов.";
+      }
+      if (bootstrap.warning) {
+        showFormError(bootstrap.warning);
+      }
+
+      function showFormError(message) {
+        formError.textContent = message;
+        formError.classList.remove("hidden");
+      }
+      function clearFormError() {
+        formError.textContent = "";
+        formError.classList.add("hidden");
+      }
+
+      async function api(url, payload) {
+        const options = { method: "GET", headers: {} };
+        if (payload !== undefined) {
+          options.method = "POST";
+          options.headers["Content-Type"] = "application/json";
+          options.headers["X-CSRF-Token"] = csrfToken;
+          options.body = JSON.stringify(payload);
+        }
+        const response = await fetch(url, options);
+        let data = null;
+        const contentType = response.headers.get("content-type") || "";
+        if (contentType.includes("application/json")) {
+          data = await response.json();
+        } else {
+          data = await response.text();
+        }
+        if (!response.ok || (data && data.ok === false)) {
+          const message = (data && data.error) ? data.error : ("Ошибка запроса: HTTP " + response.status);
+          throw new Error(message);
+        }
+        return data;
+      }
+
+      function providerEntry(id) {
+        return registry.providers.find((item) => item.id === id) || null;
+      }
+
+      function optionLabel(label, id) {
+        return label === id ? id : label + " (" + id + ")";
+      }
+
+      function modelOption(select, model) {
+        const option = document.createElement("option");
+        option.value = model.id;
+        option.textContent = optionLabel(model.label, model.id);
+        select.appendChild(option);
+      }
+
+      function defaultProviderId() {
+        if (savedSelection.author && savedSelection.verifier &&
+            savedSelection.author.provider === savedSelection.verifier.provider &&
+            providerEntry(savedSelection.author.provider)) {
+          return savedSelection.author.provider;
+        }
+        return registry.providers.length ? registry.providers[0].id : "";
+      }
+
+      function setModelsForKnownProvider(provider, initial) {
+        for (const pair of [
+          [authorModelSelect, savedSelection.author],
+          [verifierModelSelect, savedSelection.verifier]
+        ]) {
+          const select = pair[0];
+          select.innerHTML = "";
+          for (const model of provider.models) {
+            modelOption(select, model);
+          }
+          let preferred = null;
+          if (initial && pair[1] && pair[1].provider === provider.id) {
+            preferred = pair[1].model;
+          }
+          if (preferred && provider.models.some((model) => model.id === preferred)) {
+            select.value = preferred;
+          } else if (provider.models.length) {
+            select.value = provider.models[0].id;
+          }
+        }
+      }
+
+      function applyProvider(providerId, initial) {
+        const provider = providerEntry(providerId);
+        if (!provider) {
+          return;
+        }
+        const custom = !!provider.allow_any_model;
+        baseUrlField.classList.toggle("hidden", !custom);
+        knownModels.classList.toggle("hidden", custom);
+        customModels.classList.toggle("hidden", !custom);
+        if (custom) {
+          if (initial && savedSelection.author &&
+              savedSelection.author.provider === provider.id) {
+            baseUrlInput.value = savedSelection.author.base_url || "";
+            authorModelCustom.value = savedSelection.author.model || "";
+          }
+          if (initial && savedSelection.verifier &&
+              savedSelection.verifier.provider === provider.id) {
+            verifierModelCustom.value = savedSelection.verifier.model || "";
+          }
+          providerHint.textContent =
+            "Для агрегатора укажите базовый адрес OpenAI-совместимого API и точные имена моделей. " +
+            "Ключ хранится только в памяти на время запуска.";
+        } else {
+          setModelsForKnownProvider(provider, initial);
+          providerHint.textContent = provider.id === "deepseek"
+            ? "Модели DeepSeek из локального реестра. Ключ берётся из поля выше и не сохраняется."
+            : "Модели провайдера из локального реестра.";
+        }
+        updateDemoState();
+      }
+
+      function buildProviders() {
+        providerSelect.innerHTML = "";
+        for (const provider of registry.providers) {
+          const option = document.createElement("option");
+          option.value = provider.id;
+          option.textContent = optionLabel(provider.label, provider.id);
+          providerSelect.appendChild(option);
+        }
+        const initial = defaultProviderId();
+        if (initial) {
+          providerSelect.value = initial;
+          applyProvider(initial, true);
+        }
+      }
+
+      function updateDemoState() {
+        const demo = demoMode.checked;
+        apiKeyInput.disabled = demo;
+        apiKeyInput.required = !demo;
+        modeHint.textContent = demo
+          ? "Демо-режим: ИИ не вызывается, ключ не нужен. Удобно проверить весь путь до готового файла."
+          : "Нужен API-ключ выбранного провайдера. Ключ не записывается в файлы и пропадает после перезагрузки страницы.";
+      }
+
+      function setPreflight(kind, text) {
+        preflightStatus.className = "preflight" + (kind ? " " + kind : "");
+        preflightStatus.textContent = text;
+      }
+
+      async function runPreflight() {
+        const text = briefText.value;
+        const seq = ++preflightSeq;
+        if (!text.trim()) {
+          setPreflight("", "");
+          return;
+        }
+        setPreflight("", "Проверяем бриф…");
+        try {
+          const data = await api("/api/preflight", { brief_text: text });
+          if (seq !== preflightSeq) {
+            return;
+          }
+          let message = "Бриф принят: " + data.brief_id;
+          if (data.title) {
+            message += " — " + data.title;
+          }
+          if (data.existing) {
+            message += " (файл briefs/" + data.brief_id + ".md будет обновлён)";
+          }
+          setPreflight("ok", message);
+        } catch (error) {
+          if (seq === preflightSeq) {
+            setPreflight("bad", error.message);
+          }
+        }
+      }
+
+      function schedulePreflight() {
+        clearTimeout(preflightTimer);
+        preflightTimer = setTimeout(runPreflight, 450);
+      }
+
+      async function loadFile(file) {
+        if (!file) {
+          return;
+        }
+        clearFormError();
+        try {
+          const text = await file.text();
+          briefText.value = text;
+          await runPreflight();
+        } catch (error) {
+          showFormError("Не удалось прочитать файл: " + error.message);
+        }
+      }
+
+      el("choose-brief").addEventListener("click", (event) => {
+        event.stopPropagation();
+        briefFile.click();
+      });
+      dropzone.addEventListener("click", () => briefFile.click());
+      dropzone.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          briefFile.click();
+        }
+      });
+      briefFile.addEventListener("change", () => {
+        if (briefFile.files.length) {
+          loadFile(briefFile.files[0]);
+        }
+        briefFile.value = "";
+      });
+      for (const name of ["dragenter", "dragover"]) {
+        dropzone.addEventListener(name, (event) => {
+          event.preventDefault();
+          dropzone.classList.add("drag");
+        });
+      }
+      for (const name of ["dragleave", "drop"]) {
+        dropzone.addEventListener(name, (event) => {
+          event.preventDefault();
+          dropzone.classList.remove("drag");
+        });
+      }
+      dropzone.addEventListener("drop", (event) => {
+        const file = event.dataTransfer && event.dataTransfer.files[0];
+        if (file) {
+          loadFile(file);
+        }
+      });
+      briefText.addEventListener("input", schedulePreflight);
+      el("preflight-btn").addEventListener("click", runPreflight);
+      providerSelect.addEventListener("change", () => {
+        applyProvider(providerSelect.value, false);
+        clearFormError();
+      });
+      demoMode.addEventListener("change", () => {
+        updateDemoState();
+        clearFormError();
+      });
+
+      function stageIndexFor(run) {
+        if (!run) {
+          return -1;
+        }
+        if (run.status === "approved") {
+          return 4;
+        }
+        const stage = run.stage || "";
+        if (stage === "intake" || stage === "safety_gate") {
+          return 0;
+        }
+        if (stage === "author_draft" || stage === "author_revision") {
+          return 1;
+        }
+        if (stage === "verifier_review" || stage === "iteration_router") {
+          return 2;
+        }
+        if (stage === "finalize") {
+          return 3;
+        }
+        return -1;
+      }
+
+      function badgeClass(run) {
+        if (!run) {
+          return "";
+        }
+        if (run.status === "approved") {
+          return "ok";
+        }
+        if (run.status === "needs_human" || run.status === "needs_revision" || run.status === "queued") {
+          return "warn";
+        }
+        if (run.status === "failed" || run.status === "cancelled") {
+          return "error";
+        }
+        if (run.active) {
+          return "running";
+        }
+        return "";
+      }
+
+      function renderProgress(run) {
+        const index = stageIndexFor(run);
+        progressSteps.forEach((step, i) => {
+          step.classList.toggle("done", index > i || run.status === "approved");
+          step.classList.toggle("current", index === i && run.active);
+        });
+      }
+
+      function renderRun(run) {
+        currentRunId = run.run_id;
+        statusBadge.className = "badge" + (badgeClass(run) ? " " + badgeClass(run) : "");
+        statusBadge.textContent = run.status_text || run.status || "Неизвестно";
+        runTitle.textContent = "Запуск: " + run.run_id + (run.title ? " · " + run.title : "");
+        if (run.active) {
+          const parts = [];
+          if (run.stage_text) {
+            parts.push(run.stage_text);
+          }
+          if (run.iteration) {
+            parts.push("итерация " + run.iteration);
+          }
+          statusDetail.textContent = parts.join(" · ");
+        } else if (run.status === "approved") {
+          statusDetail.textContent = "Черновик проверен и готов к скачиванию.";
+        } else if (run.status === "needs_human") {
+          statusDetail.textContent = "Автоматический конвейер остановился и ждёт решения человека.";
+        } else if (run.status === "failed") {
+          statusDetail.textContent = "Запуск завершился технической ошибкой.";
+        } else if (run.status === "queued" || run.status === "running" || run.status === "needs_revision") {
+          statusDetail.textContent = "Процесс запуска сейчас не выполняется.";
+        } else {
+          statusDetail.textContent = "";
+        }
+        if (run.reason_text) {
+          statusReason.textContent = run.reason_text + (run.reason_code ? " (" + run.reason_code + ")" : "");
+          statusReason.className = "status-reason" + (run.status === "failed" ? " error" : "");
+          statusReason.classList.remove("hidden");
+        } else {
+          statusReason.classList.add("hidden");
+        }
+        renderProgress(run);
+
+        if (run.output_tail && run.output_tail.trim()) {
+          outputTail.textContent = run.output_tail;
+          logDetails.classList.remove("hidden");
+        } else {
+          logDetails.classList.add("hidden");
+        }
+
+        resumeBox.classList.toggle("hidden", !run.can_resume);
+        if (run.can_resume) {
+          el("resume-note").textContent = run.mode === "api"
+            ? "Запуск был прерван. Введите API-ключ выше и нажмите «Продолжить» — конвейер продолжит с последнего завершённого этапа."
+            : "Запуск был прерван. Нажмите «Продолжить» — конвейер продолжит с последнего завершённого этапа.";
+        }
+
+        startBtn.disabled = !!run.active;
+        startBtn.textContent = run.active ? "Выполняется…" : "Запустить";
+        emptyHint.classList.add("hidden");
+
+        if (run.result_available) {
+          if (resultLoadedFor !== run.run_id) {
+            resultLoadedFor = run.run_id;
+            loadResult(run);
+          } else {
+            resultSection.classList.remove("hidden");
+          }
+        } else {
+          resultLoadedFor = null;
+          resultSection.classList.add("hidden");
+        }
+
+        clearTimeout(pollTimer);
+        if (run.active) {
+          const seq = ++pollSeq;
+          pollTimer = setTimeout(() => {
+            if (seq === pollSeq && currentRunId === run.run_id) {
+              pollRun(run.run_id);
+            }
+          }, 1200);
+        }
+      }
+
+      async function loadResult(run) {
+        try {
+          const response = await fetch("/api/runs/" + encodeURIComponent(run.run_id) + "/download");
+          if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+          }
+          resultText.textContent = await response.text();
+          downloadLink.href = run.download_url || ("/api/runs/" + encodeURIComponent(run.run_id) + "/download");
+          downloadLink.setAttribute("download", run.run_id + ".md");
+          resultSection.classList.remove("hidden");
+        } catch (error) {
+          showFormError("Не удалось загрузить готовый черновик: " + error.message);
+        }
+      }
+
+      async function pollRun(runId) {
+        try {
+          const data = await api("/api/runs/" + encodeURIComponent(runId));
+          if (currentRunId !== runId) {
+            return;
+          }
+          renderRun(data.run);
+        } catch (error) {
+          clearTimeout(pollTimer);
+          startBtn.disabled = false;
+          startBtn.textContent = "Запустить";
+          if (error.message) {
+            showFormError(error.message);
+          }
+        }
+      }
+
+      async function startRun() {
+        clearFormError();
+        const text = briefText.value;
+        if (!text.trim()) {
+          showFormError("Вставьте или загрузите бриф.");
+          return;
+        }
+        const provider = providerEntry(providerSelect.value);
+        if (!provider) {
+          showFormError("Выберите провайдера.");
+          return;
+        }
+        const custom = !!provider.allow_any_model;
+        const payload = {
+          brief_text: text,
+          mode: demoMode.checked ? "stub" : "api",
+          provider: provider.id,
+          author_model: custom ? authorModelCustom.value.trim() : authorModelSelect.value,
+          verifier_model: custom ? verifierModelCustom.value.trim() : verifierModelSelect.value,
+          base_url: custom ? baseUrlInput.value.trim() : "",
+          api_key: demoMode.checked ? "" : apiKeyInput.value.trim()
+        };
+        if (!payload.author_model || !payload.verifier_model) {
+          showFormError("Укажите модели для автора и проверяющего.");
+          return;
+        }
+        if (custom && !payload.base_url) {
+          showFormError("Укажите базовый адрес OpenAI-совместимого API.");
+          return;
+        }
+        if (payload.mode === "api" && !payload.api_key) {
+          showFormError("Введите API-ключ или включите демо-режим.");
+          return;
+        }
+        startBtn.disabled = true;
+        startBtn.textContent = "Запускаем…";
+        try {
+          const data = await api("/api/runs", payload);
+          currentRunId = data.run_id;
+          clearTimeout(pollTimer);
+          await pollRun(data.run_id);
+        } catch (error) {
+          showFormError(error.message);
+          startBtn.disabled = false;
+          startBtn.textContent = "Запустить";
+        }
+      }
+
+      async function resumeRun() {
+        if (!currentRunId) {
+          return;
+        }
+        clearFormError();
+        resumeBtn.disabled = true;
+        resumeBtn.textContent = "Запускаем…";
+        try {
+          await api("/api/runs/" + encodeURIComponent(currentRunId) + "/resume", {
+            api_key: apiKeyInput.value.trim()
+          });
+          resumeBox.classList.add("hidden");
+          await pollRun(currentRunId);
+        } catch (error) {
+          showFormError(error.message);
+        } finally {
+          resumeBtn.disabled = false;
+          resumeBtn.textContent = "Продолжить";
+        }
+      }
+
+      async function loadLatestRun() {
+        try {
+          const data = await api("/api/run/latest");
+          if (data.run) {
+            renderRun(data.run);
+            if (data.run.active) {
+              const seq = ++pollSeq;
+              pollTimer = setTimeout(() => {
+                if (seq === pollSeq && currentRunId === data.run.run_id) {
+                  pollRun(data.run.run_id);
+                }
+              }, 1200);
+            }
+          }
+        } catch (error) {
+          // Отсутствие последнего запуска не мешает заполнить форму.
+        }
+      }
+
+      startBtn.addEventListener("click", startRun);
+      resumeBtn.addEventListener("click", resumeRun);
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(resultText.textContent || "");
+          copyBtn.textContent = "Скопировано";
+          setTimeout(() => { copyBtn.textContent = "Копировать"; }, 1500);
+        } catch (error) {
+          showFormError("Не удалось скопировать текст. Выделите его вручную.");
+        }
+      });
+
+      buildProviders();
+      updateDemoState();
+      loadLatestRun();
+    })();
+  </script>
+</body>
+</html>

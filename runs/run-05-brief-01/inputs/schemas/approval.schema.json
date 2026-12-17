@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Акт утверждения черновика",
+  "description": "Создаётся оркестратором только после вердикта approved. Связывает итоговый файл, проверенную версию черновика и вердикт проверяющего через SHA-256. Хеши approved_draft и reviewed_draft должны совпадать.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "approved_at",
+    "iteration",
+    "approved_draft",
+    "reviewed_draft",
+    "verdict"
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "artifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{2,127}$"
+    },
+    "approved_at": {
+      "$ref": "#/$defs/utcTimestamp"
+    },
+    "iteration": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "approved_draft": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifactRef"
+        },
+        {
+          "properties": {
+            "path": {
+              "const": "final/approved-draft.md"
+            }
+          }
+        }
+      ]
+    },
+    "reviewed_draft": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifactRef"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^author/drafts/iteration-[0-9]{2}\\.md$"
+            }
+          }
+        }
+      ]
+    },
+    "verdict": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifactRef"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^verifier/verdicts/iteration-[0-9]{2}\\.json$"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

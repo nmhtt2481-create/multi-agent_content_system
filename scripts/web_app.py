@@ -1,0 +1,1041 @@
+"""Локальный веб-сервис для запуска контентного конвейера.
+
+Сервер слушает только loopback-интерфейс, показывает одну HTML-страницу и
+вызывает существующий ``run_pipeline.py``. API-ключ передаётся дочернему
+процессу только через переменные окружения и не записывается в файлы, логи
+или артефакты запуска.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import http.client
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import webbrowser
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from deepseek_backend import CUSTOM_PROVIDER_ID, API_KEY_ENV as DEEPSEEK_API_KEY_ENV
+from deepseek_backend import CUSTOM_API_KEY_ENV
+from model_selection import (
+    SCHEMA_VERSION,
+    ModelSelectionError,
+    fallback_selection,
+    load_registry,
+    load_selection,
+    save_selection,
+    validate_selection,
+)
+from orchestrator import initialize_run, next_run_id
+from pipeline_common import (
+    ORCHESTRATOR_VERSION,
+    BriefValidationError,
+    PipelineCommonError,
+    parse_brief,
+    read_yaml,
+    utc_now,
+    write_json_atomic,
+    write_text_atomic,
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PAGE_PATH = PROJECT_ROOT / "web" / "app.html"
+DEFAULT_REGISTRY_PATH = PROJECT_ROOT / "config" / "model-registry.json"
+DEFAULT_SELECTION_PATH = PROJECT_ROOT / "config" / "model-selection.json"
+DEFAULT_LIMITS_PATH = PROJECT_ROOT / "config" / "limits.yaml"
+DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "brief.md"
+RUN_PIPELINE_SCRIPT = Path(__file__).resolve().parent / "run_pipeline.py"
+APP_ID = "content-pipeline-web"
+MAX_BODY_BYTES = 2 * 1024 * 1024
+MAX_BRIEF_CHARS = 1 * 1024 * 1024
+MAX_OUTPUT_TAIL = 8000
+DEFAULT_PORT = 8765
+_RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,127}$")
+
+STATUS_TEXT = {
+    "queued": "В очереди",
+    "running": "Выполняется",
+    "needs_revision": "Нужна доработка",
+    "approved": "Готово",
+    "needs_human": "Нужно решение человека",
+    "failed": "Ошибка",
+    "cancelled": "Отменён",
+}
+STAGE_TEXT = {
+    "intake": "Подготовка запуска",
+    "safety_gate": "Проверка безопасности брифа",
+    "author_draft": "Автор пишет черновик",
+    "author_revision": "Автор дорабатывает черновик",
+    "verifier_review": "Проверяющий оценивает черновик",
+    "iteration_router": "Решение о доработке",
+    "finalize": "Сохранение итога",
+    "escalate": "Требуется решение человека",
+    "cancel": "Отмена",
+}
+TERMINAL_STATUSES = frozenset(
+    {"approved", "needs_human", "failed", "cancelled"}
+)
+RESUMABLE_STATUSES = frozenset({"queued", "running", "needs_revision"})
+
+
+@dataclass
+class AppContext:
+    project_root: Path
+    registry_path: Path
+    selection_path: Path
+    runs_dir: Path
+    limits_path: Path
+    page_path: Path
+    brief_template_path: Path
+    script_path: Path = RUN_PIPELINE_SCRIPT
+    csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    allowed_hosts: set[str] = field(default_factory=set)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    active_process: subprocess.Popen[str] | None = None
+    active_run_id: str | None = None
+    active_mode: str | None = None
+    output_tail: str = ""
+    exit_code: int | None = None
+
+    @property
+    def briefs_dir(self) -> Path:
+        return self.project_root / "briefs"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.project_root / "logs"
+
+
+def create_context(
+    project_root: Path = PROJECT_ROOT,
+    *,
+    page_path: Path | None = None,
+) -> AppContext:
+    root = Path(project_root).resolve()
+    return AppContext(
+        project_root=root,
+        registry_path=root / "config" / "model-registry.json",
+        selection_path=root / "config" / "model-selection.json",
+        runs_dir=root / "runs",
+        limits_path=root / "config" / "limits.yaml",
+        page_path=page_path or DEFAULT_PAGE_PATH,
+        brief_template_path=root / "templates" / "brief.md",
+        script_path=RUN_PIPELINE_SCRIPT,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Вспомогательные функции
+# ---------------------------------------------------------------------------
+
+
+def _read_json_file(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _read_status(run_dir: Path) -> dict[str, Any] | None:
+    data = _read_json_file(run_dir / "status.json")
+    return data if isinstance(data, dict) else None
+
+
+def _read_manifest(run_dir: Path) -> dict[str, Any] | None:
+    data = _read_json_file(run_dir / "manifest.json")
+    return data if isinstance(data, dict) else None
+
+
+def _brief_title(run_dir: Path) -> str:
+    try:
+        limits = read_yaml(run_dir / "inputs" / "limits.yaml")
+        text = (run_dir / "inputs" / "brief.md").read_text(encoding="utf-8")
+        metadata = parse_brief(text, limits)
+    except (OSError, PipelineCommonError, BriefValidationError, KeyError, TypeError):
+        return ""
+    title = metadata.get("title")
+    return title if isinstance(title, str) else ""
+
+
+def _provider_for_run(run_dir: Path) -> str | None:
+    manifest = _read_manifest(run_dir)
+    try:
+        provider = manifest["models"]["author"]["provider"]
+    except (KeyError, TypeError):
+        return None
+    return provider if isinstance(provider, str) else None
+
+
+def _mode_from_metadata(run_dir: Path) -> str | None:
+    metadata = _read_json_file(run_dir / "system" / "execution-metadata.json")
+    if not isinstance(metadata, dict):
+        return None
+    backend = metadata.get("agent_backend")
+    if isinstance(backend, str):
+        if backend == "api" or backend.startswith("api:"):
+            return "api"
+        if backend == "stub" or backend.startswith("stub:"):
+            return "stub"
+    return None
+
+
+def _runs_index_path(context: AppContext) -> Path:
+    return context.logs_dir / "web-runs.json"
+
+
+def _register_run_mode(
+    context: AppContext,
+    run_id: str,
+    mode: str,
+    provider: str | None,
+) -> None:
+    path = _runs_index_path(context)
+    data = _read_json_file(path)
+    if not isinstance(data, dict):
+        data = {}
+    data[run_id] = {
+        "mode": mode,
+        "provider": provider,
+        "started_at": utc_now(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(path, data)
+
+
+def _run_mode(context: AppContext, run_id: str) -> tuple[str | None, str | None]:
+    data = _read_json_file(_runs_index_path(context))
+    if isinstance(data, dict):
+        entry = data.get(run_id)
+        if isinstance(entry, dict):
+            mode = entry.get("mode")
+            provider = entry.get("provider")
+            return (
+                mode if mode in ("stub", "api") else None,
+                provider if isinstance(provider, str) else None,
+            )
+    return None, None
+
+
+def _latest_run_id(context: AppContext) -> str | None:
+    if not context.runs_dir.is_dir():
+        return None
+    best_id: str | None = None
+    best_key = ""
+    for child in context.runs_dir.iterdir():
+        if not child.is_dir() or not _RUN_ID_RE.fullmatch(child.name):
+            continue
+        manifest = _read_manifest(child)
+        created = ""
+        if isinstance(manifest, dict):
+            value = manifest.get("created_at")
+            if isinstance(value, str):
+                created = value
+        try:
+            mtime = child.stat().st_mtime_ns
+        except OSError:
+            mtime = 0
+        key = f"{created}-{mtime:020d}-{child.name}"
+        if key > best_key:
+            best_key = key
+            best_id = child.name
+    return best_id
+
+
+def _run_info(
+    context: AppContext,
+    run_id: str,
+    *,
+    include_output: bool = True,
+) -> dict[str, Any] | None:
+    if not _RUN_ID_RE.fullmatch(run_id):
+        return None
+    run_dir = context.runs_dir / run_id
+    if not run_dir.is_dir():
+        return None
+    status = _read_status(run_dir)
+    with context.lock:
+        process = context.active_process
+        active = (
+            process is not None
+            and context.active_run_id == run_id
+            and process.poll() is None
+        )
+        output_tail = context.output_tail if context.active_run_id == run_id else ""
+        exit_code = context.exit_code if context.active_run_id == run_id else None
+    status_name = status.get("status") if status else None
+    stage = status.get("stage") if status else None
+    final_path = run_dir / "final" / "approved-draft.md"
+    result_available = status_name == "approved" and final_path.is_file()
+    mode = _run_mode(context, run_id)[0] or _mode_from_metadata(run_dir)
+    can_resume = (
+        status_name in RESUMABLE_STATUSES and not active and mode is not None
+    )
+    info: dict[str, Any] = {
+        "run_id": run_id,
+        "exists": True,
+        "title": _brief_title(run_dir),
+        "status": status_name,
+        "status_text": STATUS_TEXT.get(status_name, status_name or "Неизвестно"),
+        "stage": stage,
+        "stage_text": STAGE_TEXT.get(stage, stage or ""),
+        "iteration": status.get("iteration") if status else None,
+        "reason_code": status.get("reason_code") if status else None,
+        "reason_text": status.get("reason_text") if status else None,
+        "created_at": status.get("created_at") if status else None,
+        "updated_at": status.get("updated_at") if status else None,
+        "active": active,
+        "can_resume": can_resume,
+        "result_available": result_available,
+        "download_url": f"/api/runs/{run_id}/download" if result_available else None,
+        "mode": mode,
+        "provider": _provider_for_run(run_dir),
+        "exit_code": exit_code,
+    }
+    if include_output:
+        info["output_tail"] = output_tail[-MAX_OUTPUT_TAIL:]
+    return info
+
+
+def _bootstrap(context: AppContext) -> dict[str, Any]:
+    registry = load_registry(context.registry_path)
+    selection: dict[str, Any]
+    warning = None
+    try:
+        selection = load_selection(context.selection_path, registry)
+    except ModelSelectionError:
+        selection = fallback_selection(registry)
+        if context.selection_path.exists():
+            warning = "Текущий выбор моделей не прошёл проверку; показаны значения по умолчанию."
+    limits = read_yaml(context.limits_path)
+    word_count: dict[str, Any] = {}
+    try:
+        raw = limits["deliverable"]["word_count"]
+        if isinstance(raw, dict):
+            word_count = {"min": raw.get("min"), "max": raw.get("max")}
+    except (KeyError, TypeError):
+        pass
+    custom_provider = next(
+        (
+            provider["id"]
+            for provider in registry["providers"]
+            if provider.get("allow_any_model")
+        ),
+        None,
+    )
+    return {
+        "app_id": APP_ID,
+        "version": ORCHESTRATOR_VERSION,
+        "csrf_token": context.csrf_token,
+        "registry": registry,
+        "selection": selection,
+        "word_count": word_count,
+        "custom_provider": custom_provider,
+        "warning": warning,
+    }
+
+
+def _render_page(context: AppContext) -> str:
+    template = context.page_path.read_text(encoding="utf-8")
+    bootstrap = json.dumps(_bootstrap(context), ensure_ascii=False)
+    bootstrap = bootstrap.replace("<", "\\u003c")
+    page = template.replace("{{CSRF_TOKEN}}", html.escape(context.csrf_token, quote=True))
+    page = page.replace("{{BOOTSTRAP_JSON}}", bootstrap)
+    return page
+
+
+def _error_page(title: str, message: str) -> str:
+    return f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>{html.escape(title)}</title>
+  <style>
+    body {{ font-family: system-ui, sans-serif; margin: 3rem; line-height: 1.5; }}
+    code {{ background: #f1f3f5; padding: 0.1rem 0.3rem; border-radius: 4px; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{html.escape(title)}</h1>
+    <p>{html.escape(message)}</p>
+    <p><a href="/">Вернуться на главную</a></p>
+  </main>
+</body>
+</html>
+"""
+
+
+# ---------------------------------------------------------------------------
+# HTTP-сервер
+# ---------------------------------------------------------------------------
+
+
+class WebServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # На Windows SO_REUSEADDR позволяет нескольким серверам занять один порт,
+    # поэтому там эксклюзивный bind обязателен.
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler: type[BaseHTTPRequestHandler],
+        context: AppContext,
+    ) -> None:
+        self.context = context
+        super().__init__(server_address, handler)
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1
+                )
+            except OSError:
+                pass
+        super().server_bind()
+
+
+class WebHandler(BaseHTTPRequestHandler):
+    server: WebServer
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    # -- ответы -----------------------------------------------------------------
+
+    def _send_bytes(
+        self,
+        status: int,
+        data: bytes,
+        content_type: str,
+        *,
+        extra_headers: dict[str, str] | None = None,
+        csp: str | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_html(self, status: int, page: str, *, scripts: bool = False) -> None:
+        script = "'unsafe-inline'" if scripts else "'none'"
+        csp = (
+            "default-src 'none'; style-src 'unsafe-inline'; "
+            f"script-src {script}; connect-src 'self'; img-src 'self' data:; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+        self._send_bytes(
+            status,
+            page.encode("utf-8"),
+            "text/html; charset=utf-8",
+            csp=csp,
+        )
+
+    def _send_json(self, status: int, payload: Any) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(
+            status,
+            data,
+            "application/json; charset=utf-8",
+            csp="default-src 'none'",
+        )
+
+    def _send_error_json(self, status: int, message: str) -> None:
+        self._send_json(status, {"ok": False, "error": message})
+
+    def _send_html_error(self, status: int, title: str, message: str) -> None:
+        self._send_html(status, _error_page(title, message))
+
+    def _ensure_host(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host not in self.server.context.allowed_hosts:
+            self._send_error_json(400, "Недопустимый заголовок Host.")
+            return False
+        return True
+
+    def _ensure_origin(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if not origin:
+            return True
+        parsed = urlsplit(origin)
+        if parsed.scheme != "http" or parsed.netloc.lower() not in self.server.context.allowed_hosts:
+            self._send_error_json(403, "Запрос с недопустимого источника отклонён.")
+            return False
+        return True
+
+    def _ensure_csrf(self) -> bool:
+        token = self.headers.get("X-CSRF-Token") or ""
+        if not secrets.compare_digest(token, self.server.context.csrf_token):
+            self._send_error_json(403, "Форма устарела. Обновите страницу и повторите.")
+            return False
+        return True
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        content_type = (
+            (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        )
+        if content_type != "application/json":
+            self._send_error_json(415, "Ожидается JSON-запрос.")
+            return None
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._send_error_json(411, "Не указан размер запроса.")
+            return None
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._send_error_json(413, "Слишком большой запрос.")
+            return None
+        body = self.rfile.read(length)
+        if len(body) != length:
+            self._send_error_json(400, "Запрос оборван.")
+            return None
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._send_error_json(400, "Некорректный JSON.")
+            return None
+        if not isinstance(payload, dict):
+            self._send_error_json(400, "Ожидается JSON-объект.")
+            return None
+        return payload
+
+    # -- проверка модели ---------------------------------------------------------
+
+    def _build_selection(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+        context = self.server.context
+        try:
+            registry = load_registry(context.registry_path)
+        except ModelSelectionError as exc:
+            return None, None, str(exc)
+        provider = payload.get("provider")
+        if not isinstance(provider, str) or not provider:
+            return None, None, "Не выбран провайдер."
+        provider_entry = next(
+            (item for item in registry["providers"] if item["id"] == provider),
+            None,
+        )
+        if provider_entry is None:
+            return None, None, "Неизвестный провайдер."
+        author_model = payload.get("author_model")
+        verifier_model = payload.get("verifier_model")
+        if not isinstance(author_model, str) or not author_model.strip():
+            return None, None, "Не указана модель автора."
+        if not isinstance(verifier_model, str) or not verifier_model.strip():
+            return None, None, "Не указана модель проверяющего."
+        raw_selection: dict[str, Any] = {"schema_version": SCHEMA_VERSION}
+        base_url = payload.get("base_url")
+        for role, model in (
+            ("author", author_model.strip()),
+            ("verifier", verifier_model.strip()),
+        ):
+            entry: dict[str, Any] = {"provider": provider, "model": model}
+            if provider_entry.get("allow_any_model"):
+                if not isinstance(base_url, str) or not base_url.strip():
+                    return None, None, "Не указан адрес OpenAI-совместимого API."
+                entry["base_url"] = base_url.strip()
+            raw_selection[role] = entry
+        try:
+            selection = validate_selection(raw_selection, registry)
+        except ModelSelectionError as exc:
+            return None, None, str(exc)
+        return selection, registry, None
+
+    # -- запуск дочернего процесса ----------------------------------------------
+
+    def _record_run(self, run_id: str, mode: str, provider: str | None) -> None:
+        context = self.server.context
+        _register_run_mode(context, run_id, mode, provider)
+
+    def _pump(
+        self,
+        process: subprocess.Popen[str],
+        run_id: str,
+        log_path: Path,
+    ) -> None:
+        context = self.server.context
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("a", encoding="utf-8") as log:
+                assert process.stdout is not None
+                for line in process.stdout:
+                    log.write(line)
+                    log.flush()
+                    with context.lock:
+                        if context.active_run_id == run_id:
+                            context.output_tail = (
+                                context.output_tail + line
+                            )[-MAX_OUTPUT_TAIL:]
+                code = process.wait()
+                with context.lock:
+                    if context.active_run_id == run_id:
+                        context.exit_code = code
+        except Exception as exc:  # noqa: BLE001 - фоновый поток не должен падать молча
+            with context.lock:
+                if context.active_run_id == run_id:
+                    context.output_tail = (
+                        context.output_tail
+                        + f"\nОшибка чтения вывода процесса: {exc}\n"
+                    )[-MAX_OUTPUT_TAIL:]
+                    context.exit_code = -1
+
+    def _spawn(
+        self,
+        run_id: str,
+        mode: str | None,
+        api_key: str,
+        provider: str | None,
+    ) -> subprocess.Popen[str]:
+        context = self.server.context
+        command = [
+            sys.executable,
+            "-B",
+            str(context.script_path),
+            "resume",
+            "--run-id",
+            run_id,
+            "--project-root",
+            str(context.project_root),
+            "--runs-dir",
+            str(context.runs_dir),
+        ]
+        if mode in ("stub", "api"):
+            command += ["--agent-backend", mode]
+        env = os.environ.copy()
+        if api_key:
+            if provider == CUSTOM_PROVIDER_ID:
+                env[CUSTOM_API_KEY_ENV] = api_key
+            elif provider == "deepseek":
+                env[DEEPSEEK_API_KEY_ENV] = api_key
+            else:
+                env[DEEPSEEK_API_KEY_ENV] = api_key
+                env[CUSTOM_API_KEY_ENV] = api_key
+        process = subprocess.Popen(
+            command,
+            cwd=str(context.project_root),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        # Вызывающий уже держит context.lock.
+        context.active_process = process
+        context.active_run_id = run_id
+        context.active_mode = mode
+        context.output_tail = ""
+        context.exit_code = None
+        log_path = context.logs_dir / f"web-{run_id}.log"
+        thread = threading.Thread(
+            target=self._pump,
+            args=(process, run_id, log_path),
+            daemon=True,
+            name=f"web-run-{run_id}",
+        )
+        thread.start()
+        return process
+
+    # -- GET ---------------------------------------------------------------------
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._ensure_host():
+            return
+        context = self.server.context
+        parsed = urlsplit(self.path)
+        path = parsed.path
+
+        if path == "/favicon.ico":
+            self._send_bytes(204, b"", "image/x-icon")
+            return
+        if path in ("/", "/index.html"):
+            try:
+                page = _render_page(context)
+            except (OSError, ModelSelectionError, PipelineCommonError) as exc:
+                self._send_html_error(500, "Не удалось открыть страницу", str(exc))
+                return
+            self._send_html(200, page, scripts=True)
+            return
+        if path == "/api/health":
+            self._send_json(
+                200,
+                {"ok": True, "app": APP_ID, "version": ORCHESTRATOR_VERSION},
+            )
+            return
+        if path == "/api/brief-template":
+            try:
+                data = context.brief_template_path.read_bytes()
+            except OSError as exc:
+                self._send_error_json(404, f"Шаблон брифа недоступен: {exc}")
+                return
+            self._send_bytes(
+                200,
+                data,
+                "text/markdown; charset=utf-8",
+                extra_headers={
+                    "Content-Disposition": 'attachment; filename="brief-template.md"'
+                },
+                csp="default-src 'none'",
+            )
+            return
+        if path == "/api/run/latest":
+            run_id = _latest_run_id(context)
+            self._send_json(
+                200,
+                {"ok": True, "run": _run_info(context, run_id) if run_id else None},
+            )
+            return
+        match = re.fullmatch(r"/api/runs/([a-z0-9][a-z0-9-]{2,127})", path)
+        if match:
+            info = _run_info(context, match.group(1))
+            if info is None:
+                self._send_error_json(404, "Запуск не найден.")
+                return
+            self._send_json(200, {"ok": True, "run": info})
+            return
+        match = re.fullmatch(
+            r"/api/runs/([a-z0-9][a-z0-9-]{2,127})/download", path
+        )
+        if match:
+            run_id = match.group(1)
+            run_dir = context.runs_dir / run_id
+            final_path = run_dir / "final" / "approved-draft.md"
+            if not final_path.is_file():
+                self._send_error_json(404, "Готовый черновик ещё не создан.")
+                return
+            try:
+                data = final_path.read_bytes()
+            except OSError as exc:
+                self._send_error_json(500, f"Не удалось прочитать черновик: {exc}")
+                return
+            self._send_bytes(
+                200,
+                data,
+                "text/markdown; charset=utf-8",
+                extra_headers={
+                    "Content-Disposition": f'attachment; filename="{run_id}.md"'
+                },
+                csp="default-src 'none'",
+            )
+            return
+        self._send_error_json(404, "Страница не найдена.")
+
+    # -- POST --------------------------------------------------------------------
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._ensure_host() or not self._ensure_origin():
+            return
+        context = self.server.context
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if not path.startswith("/api/"):
+            self._send_error_json(404, "Страница не найдена.")
+            return
+        if not self._ensure_csrf():
+            return
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        if path == "/api/preflight":
+            self._handle_preflight(payload)
+        elif path == "/api/runs":
+            self._handle_start(payload)
+        else:
+            match = re.fullmatch(
+                r"/api/runs/([a-z0-9][a-z0-9-]{2,127})/resume", path
+            )
+            if match:
+                self._handle_resume(match.group(1), payload)
+            else:
+                self._send_error_json(404, "Страница не найдена.")
+
+    def _handle_preflight(self, payload: dict[str, Any]) -> None:
+        context = self.server.context
+        brief_text = payload.get("brief_text")
+        if not isinstance(brief_text, str) or not brief_text.strip():
+            self._send_json(200, {"ok": False, "error": "Вставьте или загрузите бриф."})
+            return
+        if len(brief_text) > MAX_BRIEF_CHARS:
+            self._send_json(200, {"ok": False, "error": "Бриф слишком большой."})
+            return
+        try:
+            limits = read_yaml(context.limits_path)
+            metadata = parse_brief(brief_text, limits)
+        except (PipelineCommonError, BriefValidationError, KeyError, TypeError) as exc:
+            self._send_json(200, {"ok": False, "error": str(exc)})
+            return
+        brief_id = metadata["brief_id"]
+        brief_path = context.briefs_dir / f"{brief_id}.md"
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "brief_id": brief_id,
+                "title": metadata.get("title", ""),
+                "topic": metadata.get("topic", ""),
+                "existing": brief_path.exists(),
+            },
+        )
+
+    def _handle_start(self, payload: dict[str, Any]) -> None:
+        context = self.server.context
+        brief_text = payload.get("brief_text")
+        if not isinstance(brief_text, str) or not brief_text.strip():
+            self._send_error_json(400, "Вставьте или загрузите бриф.")
+            return
+        if len(brief_text) > MAX_BRIEF_CHARS:
+            self._send_error_json(413, "Бриф слишком большой.")
+            return
+        mode = payload.get("mode")
+        if mode not in ("stub", "api"):
+            self._send_error_json(400, "Неизвестный режим запуска.")
+            return
+        api_key = payload.get("api_key")
+        api_key = api_key.strip() if isinstance(api_key, str) else ""
+        try:
+            limits = read_yaml(context.limits_path)
+            metadata = parse_brief(brief_text, limits)
+        except (PipelineCommonError, BriefValidationError, KeyError, TypeError) as exc:
+            self._send_error_json(400, f"Бриф не прошёл проверку: {exc}")
+            return
+        selection, _registry, error = self._build_selection(payload)
+        if error is not None or selection is None:
+            self._send_error_json(400, error or "Ошибка выбора модели.")
+            return
+        if mode == "api" and not api_key:
+            self._send_error_json(400, "Укажите API-ключ для запуска через API.")
+            return
+        provider = payload.get("provider")
+        assert isinstance(provider, str)
+
+        with context.lock:
+            process = context.active_process
+            if process is not None and process.poll() is None:
+                self._send_error_json(
+                    409,
+                    f"Уже выполняется запуск {context.active_run_id}. "
+                    "Дождитесь его завершения.",
+                )
+                return
+            try:
+                save_selection(context.selection_path, selection, _registry)
+                brief_path = context.briefs_dir / f"{metadata['brief_id']}.md"
+                brief_path.parent.mkdir(parents=True, exist_ok=True)
+                write_text_atomic(brief_path, brief_text)
+                run_id = next_run_id(context.runs_dir, metadata["brief_id"])
+                initialize_run(
+                    context.project_root,
+                    context.runs_dir,
+                    metadata["brief_id"],
+                    run_id=run_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - ошибки возвращаем в форму
+                self._send_error_json(400, f"Не удалось создать запуск: {exc}")
+                return
+            self._record_run(run_id, mode, provider)
+            try:
+                self._spawn(run_id, mode, api_key if mode == "api" else "", provider)
+            except OSError as exc:
+                self._send_error_json(500, f"Не удалось запустить конвейер: {exc}")
+                return
+        self._send_json(201, {"ok": True, "run_id": run_id})
+
+    def _handle_resume(self, run_id: str, payload: dict[str, Any]) -> None:
+        context = self.server.context
+        run_dir = context.runs_dir / run_id
+        if not run_dir.is_dir():
+            self._send_error_json(404, "Запуск не найден.")
+            return
+        status = _read_status(run_dir)
+        status_name = status.get("status") if status else None
+        if status_name in TERMINAL_STATUSES:
+            self._send_error_json(409, "Запуск уже завершён.")
+            return
+        api_key = payload.get("api_key")
+        api_key = api_key.strip() if isinstance(api_key, str) else ""
+        sidecar_mode, sidecar_provider = _run_mode(context, run_id)
+        mode = sidecar_mode or _mode_from_metadata(run_dir)
+        provider = sidecar_provider or _provider_for_run(run_dir)
+        if mode is None:
+            self._send_error_json(
+                409,
+                "Не удалось определить режим этого запуска. "
+                "Продолжите его из командной строки.",
+            )
+            return
+        if mode == "api" and not api_key:
+            self._send_error_json(400, "Укажите API-ключ, чтобы продолжить запуск.")
+            return
+        with context.lock:
+            process = context.active_process
+            if process is not None and process.poll() is None:
+                self._send_error_json(
+                    409,
+                    f"Уже выполняется запуск {context.active_run_id}. "
+                    "Дождитесь его завершения.",
+                )
+                return
+            if status_name is not None and status_name not in RESUMABLE_STATUSES:
+                self._send_error_json(409, "Этот запуск нельзя продолжить.")
+                return
+            try:
+                self._spawn(
+                    run_id,
+                    mode,
+                    api_key if mode != "stub" else "",
+                    provider,
+                )
+            except OSError as exc:
+                self._send_error_json(500, f"Не удалось запустить конвейер: {exc}")
+                return
+        self._send_json(200, {"ok": True, "run_id": run_id})
+
+
+# ---------------------------------------------------------------------------
+# Запуск
+# ---------------------------------------------------------------------------
+
+
+def _port_number(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("порт должен быть целым числом") from exc
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("порт должен быть от 0 до 65535")
+    return port
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Локальный веб-сервис контентного конвейера."
+    )
+    parser.add_argument(
+        "--port",
+        type=_port_number,
+        default=DEFAULT_PORT,
+        help="Порт на 127.0.0.1 (по умолчанию 8765; 0 — выбрать свободный)",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Не открывать браузер автоматически",
+    )
+    parser.add_argument(
+        "--project-root",
+        type=Path,
+        default=PROJECT_ROOT,
+        help=argparse.SUPPRESS,
+    )
+    return parser
+
+
+def _existing_app(port: int) -> bool:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request(
+            "GET",
+            "/api/health",
+            headers={"Host": f"127.0.0.1:{port}"},
+        )
+        response = connection.getresponse()
+        data = response.read(4096)
+        if response.status != 200:
+            return False
+        payload = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+    return isinstance(payload, dict) and payload.get("app") == APP_ID
+
+
+def _bind_server(
+    context: AppContext,
+    port: int,
+) -> tuple[WebServer | None, int, bool]:
+    """Вернуть сервер, порт и признак уже запущенного экземпляра."""
+    candidates: list[int] = []
+    if port == 0:
+        candidates = [0]
+    else:
+        candidates = [port] + list(range(port + 1, port + 21)) + [0]
+    for candidate in candidates:
+        try:
+            server = WebServer(("127.0.0.1", candidate), WebHandler, context)
+        except OSError:
+            if candidate != 0 and _existing_app(candidate):
+                return None, candidate, True
+            continue
+        return server, server.server_address[1], False
+    raise OSError("не удалось подобрать свободный порт")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    context = create_context(args.project_root)
+    if not context.page_path.is_file():
+        print(f"Не найдена страница интерфейса: {context.page_path}", file=sys.stderr)
+        return 2
+    try:
+        server, port, already_running = _bind_server(context, args.port)
+    except OSError as exc:
+        print(f"Не удалось запустить локальный сервер: {exc}", file=sys.stderr)
+        return 2
+    url = f"http://127.0.0.1:{port}/"
+    if already_running:
+        print("Сервис уже запущен:")
+        print(f"  {url}")
+        print("Открываю существующий экземпляр в браузере.")
+        if not args.no_browser:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                print(f"Не удалось открыть браузер. Откройте {url} вручную.")
+        return 0
+    assert server is not None
+    context.allowed_hosts = {
+        f"127.0.0.1:{port}".lower(),
+        f"localhost:{port}".lower(),
+    }
+    print("Локальный сервис контентного конвейера запущен:")
+    print(f"  {url}")
+    print("Для остановки нажмите Ctrl+C или закройте это окно.")
+    if not args.no_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            print(f"Не удалось открыть браузер автоматически. Откройте {url} вручную.")
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        print("\nОстановлено.")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

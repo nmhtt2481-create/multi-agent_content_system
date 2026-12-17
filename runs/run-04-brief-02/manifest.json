@@ -1,0 +1,142 @@
+{
+  "schema_version": "1.0",
+  "run_id": "run-04-brief-02",
+  "pipeline_id": "content-pipeline",
+  "pipeline_version": "1.0.0",
+  "created_at": "2026-12-17T16:09:31.820Z",
+  "brief": {
+    "id": "brief-02",
+    "version": "1.0"
+  },
+  "orchestrator": {
+    "version": "0.2.1",
+    "commit": null
+  },
+  "models": {
+    "author": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "generation": {
+        "temperature": 0.7,
+        "max_output_tokens": 4096,
+        "thinking": "disabled"
+      }
+    },
+    "verifier": {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "generation": {
+        "temperature": 0.0,
+        "max_output_tokens": 16384,
+        "thinking": "enabled"
+      }
+    }
+  },
+  "inputs": [
+    {
+      "id": "brief",
+      "version": "1.0",
+      "source": "briefs/brief-02.md",
+      "snapshot": "inputs/brief.md",
+      "sha256": "9567d6589e0d2c80239320d3f88033fab12c169fbe999b36f5f61652f9823bf3"
+    },
+    {
+      "id": "rubric",
+      "version": "1",
+      "source": "config/rubric.v1.md",
+      "snapshot": "inputs/rubric.md",
+      "sha256": "a941e0df3cc9623e78d4358e96c5896b31c820ac602d4745758d5370f715ec87"
+    },
+    {
+      "id": "safety_checklist",
+      "version": "1",
+      "source": "config/safety-checklist.md",
+      "snapshot": "inputs/safety-checklist.md",
+      "sha256": "762d3ab4df493f85e2ea45587bc5c8aa93aa78a1f12f4a75d281ab0c02836c1e"
+    },
+    {
+      "id": "limits",
+      "version": "1",
+      "source": "config/limits.yaml",
+      "snapshot": "inputs/limits.yaml",
+      "sha256": "34d590152aeb85cfcf12a83458af9f0fd2297002fb5ec89891f58981337299c1"
+    },
+    {
+      "id": "pipeline",
+      "version": "1.0.0",
+      "source": "config/pipeline.yaml",
+      "snapshot": "inputs/pipeline.yaml",
+      "sha256": "e64ef9f31d89bf448f79adbd869e87bcd8668dc6a176694c9f958d756e1894d2"
+    },
+    {
+      "id": "author_role",
+      "version": "1",
+      "source": "config/roles/author.md",
+      "snapshot": "inputs/roles/author.md",
+      "sha256": "c064e1c37ca368defeda1b2a520b7df5267e55135363859d0f0975cfaa113982"
+    },
+    {
+      "id": "verifier_role",
+      "version": "1",
+      "source": "config/roles/verifier.md",
+      "snapshot": "inputs/roles/verifier.md",
+      "sha256": "6e4a434c526351d38b44c4f897c6721d76180d51a679cd8c300387f3d8789fe2"
+    },
+    {
+      "id": "schema_manifest",
+      "version": "1.0",
+      "source": "schemas/manifest.schema.json",
+      "snapshot": "inputs/schemas/manifest.schema.json",
+      "sha256": "e159590322c15eab5289e37e5466c88dfb8b892e83fd8bb64a0f0ed8caa79105"
+    },
+    {
+      "id": "schema_status",
+      "version": "1.0",
+      "source": "schemas/status.schema.json",
+      "snapshot": "inputs/schemas/status.schema.json",
+      "sha256": "66b1a62bb2f492aea33df1fbce83114808eced8b1d4b9846569a8d34a0c8b434"
+    },
+    {
+      "id": "schema_safety_gate",
+      "version": "1.0",
+      "source": "schemas/safety-gate.schema.json",
+      "snapshot": "inputs/schemas/safety-gate.schema.json",
+      "sha256": "3c69a042760d7e582e872c69046fddd87d5cb98796fd1a2e2982136041f3cdf3"
+    },
+    {
+      "id": "schema_verdict",
+      "version": "1.0",
+      "source": "schemas/verdict.schema.json",
+      "snapshot": "inputs/schemas/verdict.schema.json",
+      "sha256": "e6245d05aef7577e9432e53b55eb9be28c3d6a446f554e2303a0cf2e643cb589"
+    },
+    {
+      "id": "schema_approval",
+      "version": "1.0",
+      "source": "schemas/approval.schema.json",
+      "snapshot": "inputs/schemas/approval.schema.json",
+      "sha256": "62163ba58521eac7de943533c578ef496f1f4d3393c5572ed8320def90fa0263"
+    },
+    {
+      "id": "schema_log_entry",
+      "version": "1.0",
+      "source": "schemas/log-entry.schema.json",
+      "snapshot": "inputs/schemas/log-entry.schema.json",
+      "sha256": "b2520212281d9570d2be7863ccc8b69454f0ab01fab827cbaea9148def2980f7"
+    },
+    {
+      "id": "template_safety_gate_report",
+      "version": "1",
+      "source": "templates/safety-gate.md",
+      "snapshot": "inputs/templates/safety-gate.md",
+      "sha256": "ddafeef08672ec3644280c8375e2c0b192b61407458e71667116173d8bda595d"
+    },
+    {
+      "id": "template_review_report",
+      "version": "1",
+      "source": "templates/review-report.md",
+      "snapshot": "inputs/templates/review-report.md",
+      "sha256": "2eafed8213c04d519577115fd2b89ea2d147736f36793bce42c0ce7d4a75b490"
+    }
+  ]
+}

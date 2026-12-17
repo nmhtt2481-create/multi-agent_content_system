@@ -1,0 +1,53 @@
+# Лимиты MVP. Числовые ограничения процесса, а не критерии качества:
+# качество оценивается по config/rubric.v1.md.
+schema_version: "1.0"
+limits_version: "1"
+profile: "mvp"
+
+iteration:
+  first_draft: 1
+  max_drafts: 3
+  max_revisions: 2
+  max_verifier_reviews_per_draft: 1
+  max_verifier_reviews: 3
+  safety_gate_consumes_iteration: false
+  exhaustion_status: "needs_human"
+  rules:
+    - "Первая версия черновика имеет номер 1."
+    - "После вердикта revision_required новая версия разрешена, только если число уже выполненных правок меньше max_revisions."
+    - "При исчерпании max_revisions статус становится needs_human; проверяющий не обязан снижать требования."
+    - "Технический повтор вызова модели не является новой версией черновика."
+
+sources:
+  min_per_brief: 3
+  max_per_brief: 5
+  rule: "Пакет источников фиксируется в брифе до первого вызова модели; автор не добавляет источники извне."
+
+deliverable:
+  language: "ru"
+  format: "markdown"
+  word_count:
+    min: 700
+    max: 900
+    count_basis: "body_without_title_and_sources_section"
+    rule: "Слово — последовательность символов, содержащая хотя бы одну букву или цифру. Не учитываются H1-заголовок, финальный раздел «Источники», Markdown-разметка и метки цитирования вида [S1]."
+    applies_to: "каждая версия черновика автора"
+
+model_calls:
+  timeout_seconds: 180
+  max_attempts: 3
+  retry_delay_seconds: [5, 20]
+  retry_on:
+    - "timeout"
+    - "transport_error"
+    - "rate_limit"
+    - "server_error"
+    - "invalid_output"
+  fail_fast_on:
+    - "authentication_error"
+    - "authorization_error"
+    - "invalid_request"
+  retry_does_not_consume_iteration: true
+  exhaustion_status: "failed"
+  policy_block_status: "needs_human"
+  note: "invalid_output — ответ не соответствует контракту данных этапа; повторяется тот же этап, а не создаётся новая версия."

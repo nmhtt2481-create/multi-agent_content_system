@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "providers": [
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "models": [
+        {
+          "id": "deepseek-flash",
+          "label": "DeepSeek V4.1 Flash"
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "label": "DeepSeek V4 Pro"
+        }
+      ]
+    },
+    {
+      "id": "openai-compatible",
+      "label": "Другой (OpenAI-совместимый)",
+      "allow_any_model": true,
+      "models": []
+    }
+  ]
+}

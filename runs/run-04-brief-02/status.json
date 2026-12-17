@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "run_id": "run-04-brief-02",
+  "status": "approved",
+  "stage": "finalize",
+  "iteration": 2,
+  "created_at": "2026-12-17T16:09:31.820Z",
+  "updated_at": "2026-12-17T16:11:18.726Z",
+  "last_event_id": 8,
+  "last_event_hash": "23ee460ce853d250787649fe4607cf93242aa36589f7128ffb935d232318dc96",
+  "reason_code": null,
+  "reason_text": null
+}

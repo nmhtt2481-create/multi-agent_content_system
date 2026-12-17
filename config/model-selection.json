@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "author": {
+    "provider": "deepseek",
+    "model": "deepseek-flash"
+  },
+  "verifier": {
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro"
+  }
+}

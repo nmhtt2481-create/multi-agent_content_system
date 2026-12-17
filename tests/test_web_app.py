@@ -1,0 +1,314 @@
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import shutil
+import sys
+import threading
+import time
+import unittest
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from orchestrator import initialize_run  # noqa: E402
+from validate_artifacts import validate_run  # noqa: E402
+from web_app import WebHandler, WebServer, create_context  # noqa: E402
+
+
+class WebAppHttpTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workdir = TESTS_DIR / f".work-{uuid.uuid4().hex}"
+        self.workdir.mkdir()
+        self.project = self.workdir / "project"
+        for name in ("config", "schemas", "templates"):
+            shutil.copytree(ROOT / name, self.project / name)
+        (self.project / "briefs").mkdir()
+        for fixture in (TESTS_DIR / "fixtures").glob("*.md"):
+            shutil.copyfile(fixture, self.project / "briefs" / fixture.name)
+
+        self.context = create_context(self.project)
+        self.server = WebServer(("127.0.0.1", 0), WebHandler, self.context)
+        self.port = self.server.server_address[1]
+        self.context.allowed_hosts = {
+            f"127.0.0.1:{self.port}",
+            f"localhost:{self.port}",
+        }
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
+        self.thread.start()
+        self.brief_text = (TESTS_DIR / "fixtures" / "brief-01.md").read_text(encoding="utf-8")
+        status, _headers, page = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        match = re.search(r'<meta name="csrf-token" content="([^"]+)"', page)
+        self.assertIsNotNone(match)
+        self.csrf = match.group(1)
+
+    def tearDown(self) -> None:
+        process = self.context.active_process
+        if process is not None:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except Exception:
+                    process.kill()
+            if process.stdout is not None:
+                process.stdout.close()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        shutil.rmtree(self.workdir, ignore_errors=True)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], str]:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=40)
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse()
+        data = response.read().decode("utf-8")
+        response_headers = {key.lower(): value for key, value in response.getheaders()}
+        status = response.status
+        connection.close()
+        return status, response_headers, data
+
+    def post_json(
+        self,
+        path: str,
+        payload: dict,
+        *,
+        csrf: bool = True,
+    ) -> tuple[int, dict]:
+        headers = {"Content-Type": "application/json"}
+        if csrf:
+            headers["X-CSRF-Token"] = self.csrf
+        status, _headers, body = self.request(
+            "POST",
+            path,
+            json.dumps(payload, ensure_ascii=False),
+            headers,
+        )
+        return status, json.loads(body)
+
+    def wait_for_run(self, run_id: str, timeout: float = 45.0) -> dict:
+        deadline = time.monotonic() + timeout
+        last: dict | None = None
+        while time.monotonic() < deadline:
+            status, _headers, body = self.request(
+                "GET", f"/api/runs/{run_id}"
+            )
+            if status == 200:
+                last = json.loads(body)["run"]
+                if not last["active"] and last["status"] in (
+                    "approved",
+                    "needs_human",
+                    "failed",
+                    "cancelled",
+                ):
+                    return last
+            time.sleep(0.2)
+        self.fail(f"Запуск не завершился вовремя: {last}")
+
+    def test_page_health_and_bootstrap(self) -> None:
+        status, _headers, body = self.request("GET", "/api/health")
+        self.assertEqual(status, 200)
+        health = json.loads(body)
+        self.assertEqual(health["app"], "content-pipeline-web")
+
+        status, headers, page = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("name=\"csrf-token\"", page)
+        self.assertIn("id=\"brief-text\"", page)
+        self.assertIn("id=\"provider\"", page)
+        self.assertNotIn("{{BOOTSTRAP_JSON}}", page)
+        self.assertNotIn("{{CSRF_TOKEN}}", page)
+        bootstrap = re.search(
+            r'<script id="bootstrap" type="application/json">(.*?)</script>',
+            page,
+            re.S,
+        )
+        self.assertIsNotNone(bootstrap)
+        data = json.loads(bootstrap.group(1))
+        provider_ids = [item["id"] for item in data["registry"]["providers"]]
+        self.assertIn("deepseek", provider_ids)
+        self.assertIn("openai-compatible", provider_ids)
+        self.assertEqual(data["custom_provider"], "openai-compatible")
+        self.assertIn("connect-src 'self'", headers.get("content-security-policy", ""))
+
+    def test_preflight_accepts_and_rejects(self) -> None:
+        status, data = self.post_json(
+            "/api/preflight", {"brief_text": self.brief_text}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["brief_id"], "brief-01")
+
+        status, data = self.post_json(
+            "/api/preflight", {"brief_text": "Текст без шапки"}
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(data["ok"])
+        self.assertIn("YAML", data["error"])
+
+    def test_csrf_and_foreign_host_are_rejected(self) -> None:
+        status, data = self.post_json(
+            "/api/preflight", {"brief_text": self.brief_text}, csrf=False
+        )
+        self.assertEqual(status, 403)
+        self.assertFalse(data["ok"])
+
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.putrequest("GET", "/api/health", skip_host=True)
+        connection.putheader("Host", "evil.example")
+        connection.endheaders()
+        response = connection.getresponse()
+        body = response.read().decode("utf-8")
+        connection.close()
+        self.assertEqual(response.status, 400)
+        self.assertIn("Host", body)
+
+    def test_start_stub_run_and_download(self) -> None:
+        status, data = self.post_json(
+            "/api/runs",
+            {
+                "brief_text": self.brief_text,
+                "mode": "stub",
+                "provider": "deepseek",
+                "author_model": "deepseek-flash",
+                "verifier_model": "deepseek-v4-pro",
+                "base_url": "",
+                "api_key": "",
+            },
+        )
+        self.assertEqual(status, 201, data)
+        run_id = data["run_id"]
+        info = self.wait_for_run(run_id)
+        self.assertEqual(info["status"], "approved")
+        self.assertTrue(info["result_available"])
+        self.assertFalse(info["active"])
+        self.assertIn("Тестовый бриф", info["title"])
+
+        status, headers, body = self.request("GET", f"/api/runs/{run_id}/download")
+        self.assertEqual(status, 200)
+        self.assertIn(f'filename="{run_id}.md"', headers.get("content-disposition", ""))
+        self.assertTrue(body.startswith("# "))
+        self.assertEqual(validate_run(self.project / "runs" / run_id), [])
+
+        status, _headers, body = self.request("GET", "/api/run/latest")
+        self.assertEqual(status, 200)
+        latest = json.loads(body)["run"]
+        self.assertEqual(latest["run_id"], run_id)
+
+    def test_custom_provider_stub_run_records_base_url(self) -> None:
+        status, data = self.post_json(
+            "/api/runs",
+            {
+                "brief_text": self.brief_text,
+                "mode": "stub",
+                "provider": "openai-compatible",
+                "author_model": "provider/author-model",
+                "verifier_model": "provider/verifier-model",
+                "base_url": "https://aggregator.example/v1",
+                "api_key": "",
+            },
+        )
+        self.assertEqual(status, 201, data)
+        run_id = data["run_id"]
+        info = self.wait_for_run(run_id)
+        self.assertEqual(info["status"], "approved", info.get("output_tail", ""))
+        manifest = json.loads(
+            (self.project / "runs" / run_id / "manifest.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(
+            manifest["models"]["author"]["provider"], "openai-compatible"
+        )
+        self.assertEqual(
+            manifest["models"]["author"]["base_url"],
+            "https://aggregator.example/v1",
+        )
+        self.assertEqual(
+            manifest["models"]["verifier"]["model"], "provider/verifier-model"
+        )
+
+    def test_api_mode_requires_key_and_known_model(self) -> None:
+        payload = {
+            "brief_text": self.brief_text,
+            "mode": "api",
+            "provider": "deepseek",
+            "author_model": "deepseek-flash",
+            "verifier_model": "deepseek-v4-pro",
+            "base_url": "",
+            "api_key": "",
+        }
+        status, data = self.post_json("/api/runs", payload)
+        self.assertEqual(status, 400)
+        self.assertIn("API-ключ", data["error"])
+
+        payload["author_model"] = "unknown-model"
+        payload["api_key"] = "sk-test-secret-must-not-be-stored"
+        status, data = self.post_json("/api/runs", payload)
+        self.assertEqual(status, 400)
+        self.assertFalse((self.project / "runs").exists() and any(
+            (self.project / "runs").iterdir()
+        ))
+        for path in self.project.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(
+                    "sk-test-secret-must-not-be-stored",
+                    path.read_text(encoding="utf-8", errors="ignore"),
+                    str(path),
+                )
+
+    def test_resume_queued_run(self) -> None:
+        run_id = "run-resume-test"
+        initialize_run(
+            self.project,
+            self.project / "runs",
+            "brief-01",
+            run_id=run_id,
+        )
+        status, _headers, body = self.request("GET", f"/api/runs/{run_id}")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["run"]["can_resume"])
+
+        status, data = self.post_json(
+            f"/api/runs/{run_id}/resume", {"api_key": ""}
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("из командной строки", data["error"])
+
+        index_path = self.project / "logs" / "web-runs.json"
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        index_path.write_text(
+            json.dumps({run_id: {"mode": "stub", "provider": "deepseek"}}),
+            encoding="utf-8",
+        )
+        status, data = self.post_json(
+            f"/api/runs/{run_id}/resume", {"api_key": ""}
+        )
+        self.assertEqual(status, 200, data)
+        info = self.wait_for_run(run_id)
+        self.assertEqual(
+            info["status"],
+            "approved",
+            json.dumps(info, ensure_ascii=False, indent=2),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
