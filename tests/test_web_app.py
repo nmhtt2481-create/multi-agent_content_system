@@ -23,6 +23,7 @@ from web_app import (  # noqa: E402
     WebServer,
     _browser_command_args,
     _open_browser_for_server,
+    _write_url_file,
     create_context,
 )
 
@@ -143,6 +144,14 @@ class WebAppHttpTests(unittest.TestCase):
         status, _headers, body = self.request("GET", "/api/health")
         self.assertEqual(json.loads(body)["browser_probe"], "probe-test-1")
         self.assertIn("name=\"csrf-token\"", page)
+
+        _write_url_file(self.context, "http://127.0.0.1:8765/")
+        self.assertEqual(
+            (self.project / ".tmp" / "web-url.txt").read_text(
+                encoding="utf-8"
+            ).strip(),
+            "http://127.0.0.1:8765/",
+        )
         self.assertIn("id=\"brief-text\"", page)
         self.assertIn("id=\"provider\"", page)
         self.assertNotIn("{{BOOTSTRAP_JSON}}", page)

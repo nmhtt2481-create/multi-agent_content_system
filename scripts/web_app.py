@@ -560,6 +560,15 @@ def _open_browser_for_existing(port: int, url: str) -> bool:
     return False
 
 
+def _write_url_file(context: AppContext, url: str) -> None:
+    path = context.project_root / ".tmp" / "web-url.txt"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(path, url + "\n")
+    except OSError:
+        pass
+
+
 def _error_page(title: str, message: str) -> str:
     return f"""<!DOCTYPE html>
 <html lang="ru">
@@ -1229,6 +1238,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Не удалось запустить локальный сервер: {exc}", file=sys.stderr)
         return 2
     url = f"http://127.0.0.1:{port}/"
+    _write_url_file(context, url)
     if already_running:
         print("Сервис уже запущен:")
         print(f"  {url}")

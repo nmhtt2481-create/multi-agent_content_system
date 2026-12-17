@@ -58,7 +58,9 @@ if errorlevel 1 (
 )
 
 :run_venv
-"%VENV_PY%" -B scripts\web_app.py %*
+if exist ".tmp\web-url.txt" del /q ".tmp\web-url.txt" >nul 2>&1
+start "" /b "%~dp0open-browser.bat"
+"%VENV_PY%" -B scripts\web_app.py --no-browser %*
 if errorlevel 1 goto :run_error
 endlocal
 exit /b 0
@@ -73,7 +75,9 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-%PYTHON_CMD% -B scripts\web_app.py %*
+if exist ".tmp\web-url.txt" del /q ".tmp\web-url.txt" >nul 2>&1
+start "" /b "%~dp0open-browser.bat"
+%PYTHON_CMD% -B scripts\web_app.py --no-browser %*
 if errorlevel 1 goto :run_error
 endlocal
 exit /b 0
