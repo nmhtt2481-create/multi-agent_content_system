@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import yaml
+
 from deepseek_backend import CUSTOM_PROVIDER_ID, API_KEY_ENV as DEEPSEEK_API_KEY_ENV
 from deepseek_backend import CUSTOM_API_KEY_ENV
 from model_selection import (
@@ -560,6 +562,156 @@ def _open_browser_for_existing(port: int, url: str) -> bool:
     return False
 
 
+def _find_labeled_value(text: str, labels: list[str]) -> str | None:
+    names = "|".join(re.escape(label) for label in labels)
+    match = re.search(
+        rf"^\s*(?:{names})\s*[:\-—]\s*(.+?)\s*$",
+        text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    return match.group(1).strip() if match else None
+
+
+def _plain_brief_title(text: str) -> str:
+    labeled = _find_labeled_value(text, ["Название", "Заголовок", "Тема"])
+    if labeled:
+        return " ".join(labeled.split())[:160]
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if re.match(
+            r"^(?:аудитория|цель|тон|разделы|структура|тема)\s*[:\-—]",
+            stripped,
+            re.IGNORECASE,
+        ):
+            continue
+        title = re.sub(r"^#{1,6}\s*", "", stripped).strip().strip("\"«»")
+        if title:
+            return " ".join(title.split())[:160]
+    return "Материал по текстовому брифу"
+
+
+def _plain_brief_sections(text: str) -> list[str]:
+    default = ["Введение", "Основная часть", "Практические шаги", "Источники"]
+    value = _find_labeled_value(text, ["Разделы", "Структура"])
+    if not value:
+        return default
+    sections = [
+        part.strip(" .")
+        for part in re.split(r"[;,]", value)
+        if part.strip(" .")
+    ]
+    if not sections:
+        return default
+    if not any(section.lower() == "источники" for section in sections):
+        sections.append("Источники")
+    return sections
+
+
+def _source_value(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _next_text_brief_id(context: AppContext) -> str:
+    base = time.strftime("text-%Y%m%d-%H%M%S")
+    while True:
+        candidate = f"{base}-{secrets.token_hex(2)}"
+        if not (context.briefs_dir / f"{candidate}.md").exists():
+            return candidate
+
+
+def convert_plain_brief(
+    plain_text: str,
+    sources: Any,
+    limits: dict[str, Any],
+    brief_id: str,
+) -> tuple[str, dict[str, Any]]:
+    """Собрать бриф с YAML-шапкой из обычного текста и списка источников."""
+    if not isinstance(plain_text, str) or not plain_text.strip():
+        raise BriefValidationError("Вставьте текст задания.")
+    if len(plain_text) > MAX_BRIEF_CHARS:
+        raise BriefValidationError("Текст задания слишком большой.")
+    if plain_text.lstrip().startswith("---"):
+        raise BriefValidationError(
+            "Текст начинается с YAML-шапки. Используйте вкладку «Готовый бриф»."
+        )
+    if not isinstance(sources, list):
+        raise BriefValidationError("Источники должны быть списком.")
+    normalized_sources: list[dict[str, str]] = []
+    for index, raw in enumerate(sources, start=1):
+        if not isinstance(raw, dict):
+            raise BriefValidationError(f"Источник {index}: ожидается объект.")
+        normalized_sources.append(
+            {
+                "id": f"S{index}",
+                "title": _source_value(raw.get("title")),
+                "publisher": _source_value(raw.get("publisher")),
+                "url": _source_value(raw.get("url")),
+                "retrieved_at": _source_value(raw.get("retrieved_at")),
+                "excerpt": _source_value(raw.get("excerpt")),
+            }
+        )
+
+    try:
+        deliverable = limits["deliverable"]
+        word_count = {
+            "min": deliverable["word_count"]["min"],
+            "max": deliverable["word_count"]["max"],
+        }
+        language = deliverable["language"]
+        output_format = deliverable["format"]
+    except (KeyError, TypeError) as exc:
+        raise BriefValidationError("Не удалось прочитать лимиты брифа.") from exc
+
+    text = plain_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    title = _plain_brief_title(text)
+    frontmatter = {
+        "brief_id": brief_id,
+        "brief_version": "1.0",
+        "title": title,
+        "language": language,
+        "format": output_format,
+        "word_count": word_count,
+        "audience": _find_labeled_value(text, ["Аудитория"])
+        or "Широкая аудитория",
+        "goal": _find_labeled_value(text, ["Цель"])
+        or (
+            "Подготовить понятный и полезный материал по теме брифа "
+            "на основе предоставленных источников."
+        ),
+        "tone": _find_labeled_value(text, ["Тон"])
+        or "Спокойный, понятный, без канцелярита и агрессивных призывов.",
+        "required_sections": _plain_brief_sections(text),
+        "sources": normalized_sources,
+    }
+    body = (
+        f"# {title}\n\n"
+        "## Задание\n\n"
+        f"{text}\n\n"
+        "## Дополнительные требования\n\n"
+        "- Опираться только на пакет источников из этой шапки.\n"
+        "- Ссылаться на источники метками `[S1]`, `[S2]` и так далее.\n"
+        "- Завершить черновик разделом «Источники».\n"
+        "- Не добавлять внешние источники, ссылки и факты, которых нет в пакете.\n"
+        "- Писать на языке, указанном в поле `language`.\n"
+    )
+    markdown = (
+        "---\n"
+        + yaml.safe_dump(
+            frontmatter,
+            allow_unicode=True,
+            sort_keys=False,
+            default_flow_style=False,
+        )
+        + "---\n\n"
+        + body
+        + "\n"
+    )
+    parse_brief(markdown, limits)
+    return markdown, frontmatter
+
+
 def _write_url_file(context: AppContext, url: str) -> None:
     path = context.project_root / ".tmp" / "web-url.txt"
     try:
@@ -988,6 +1140,8 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/preflight":
             self._handle_preflight(payload)
+        elif path == "/api/convert-brief":
+            self._handle_convert_brief(payload)
         elif path == "/api/runs":
             self._handle_start(payload)
         else:
@@ -1024,6 +1178,46 @@ class WebHandler(BaseHTTPRequestHandler):
                 "title": metadata.get("title", ""),
                 "topic": metadata.get("topic", ""),
                 "existing": brief_path.exists(),
+            },
+        )
+
+    def _handle_convert_brief(self, payload: dict[str, Any]) -> None:
+        context = self.server.context
+        plain_text = payload.get("plain_text")
+        if not isinstance(plain_text, str) or not plain_text.strip():
+            self._send_json(
+                200, {"ok": False, "error": "Вставьте текст задания."}
+            )
+            return
+        if len(plain_text) > MAX_BRIEF_CHARS:
+            self._send_json(
+                200, {"ok": False, "error": "Текст задания слишком большой."}
+            )
+            return
+        try:
+            limits = read_yaml(context.limits_path)
+            brief_id = _next_text_brief_id(context)
+            markdown, frontmatter = convert_plain_brief(
+                plain_text,
+                payload.get("sources"),
+                limits,
+                brief_id,
+            )
+        except (
+            BriefValidationError,
+            PipelineCommonError,
+            KeyError,
+            TypeError,
+        ) as exc:
+            self._send_json(200, {"ok": False, "error": str(exc)})
+            return
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "brief_markdown": markdown,
+                "brief_id": brief_id,
+                "title": frontmatter["title"],
             },
         )
 

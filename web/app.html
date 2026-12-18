@@ -107,7 +107,7 @@
       text-underline-offset: 2px;
     }
     .link:hover { color: var(--accent); }
-    textarea, input[type="text"], input[type="password"], input[type="url"], select {
+    textarea, input[type="text"], input[type="password"], input[type="url"], input[type="date"], select {
       width: 100%;
       border: 1px solid #d6cebf;
       border-radius: 10px;
@@ -132,6 +132,37 @@
     .hint { color: var(--muted); font-size: 12.5px; margin: 5px 0 0; }
     .tiny { font-size: 12px; color: var(--muted); }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .mode-switch {
+      display: inline-flex; gap: 4px; flex-wrap: wrap;
+      padding: 4px; margin: 2px 0 14px;
+      border: 1px solid var(--line); border-radius: 11px;
+      background: #f4efe5;
+    }
+    .mode-tab {
+      border: 0; background: transparent; color: var(--muted);
+      border-radius: 8px; padding: 7px 12px;
+      font: inherit; font-size: 13px; font-weight: 600;
+      cursor: pointer;
+    }
+    .mode-tab:hover { color: var(--ink); }
+    .mode-tab.active { background: #fffdf9; color: var(--ink); box-shadow: 0 1px 4px rgba(61, 50, 31, 0.12); }
+    .plain-hint { margin-top: 8px; }
+    .sources-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 18px; }
+    .sources-title { margin: 0 0 2px; font-size: 15px; }
+    .sources-list { margin-top: 2px; }
+    .source-card {
+      margin-top: 10px; padding: 13px;
+      border: 1px solid var(--line); border-radius: 12px;
+      background: #fbf8f2;
+    }
+    .source-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; font-size: 13px; }
+    .source-card .field { margin-bottom: 9px; }
+    .source-card .field label { font-size: 12px; }
+    .source-card .grid-2 { gap: 9px; }
+    .source-card textarea { min-height: 78px; height: 78px; margin-top: 0; font-size: 12.5px; }
+    .source-remove:disabled, .link:disabled { opacity: 0.45; cursor: not-allowed; text-decoration: none; }
+    .convert-row { align-items: center; margin-top: 15px; }
+    .convert-row .hint { margin: 0; max-width: 48ch; }
     .brief-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
     .preflight { font-size: 12.5px; color: var(--muted); min-height: 19px; margin: 5px 0 0; }
     .preflight.ok { color: var(--ok); }
@@ -243,17 +274,51 @@
             <p id="word-count-hint">Файл .md с YAML-шапкой, темой и пакетом источников.</p>
           </div>
         </div>
-        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Загрузить бриф">
-          <input type="file" id="brief-file" accept=".md,.markdown,text/markdown,text/plain" hidden>
-          <p>Перетащите файл сюда или <button type="button" class="link" id="choose-brief">выберите на компьютере</button></p>
-          <small>Можно вставить текст брифа в поле ниже</small>
+        <div class="mode-switch" role="tablist" aria-label="Способ ввода брифа">
+          <button type="button" class="mode-tab active" id="mode-structured" role="tab" aria-selected="true" aria-controls="structured-panel">Готовый бриф</button>
+          <button type="button" class="mode-tab" id="mode-plain" role="tab" aria-selected="false" aria-controls="plain-panel">Обычный текст + источники</button>
         </div>
-        <textarea id="brief-text" spellcheck="false" placeholder="Сюда можно вставить содержимое брифа целиком — вместе с YAML-шапкой..." aria-label="Текст брифа"></textarea>
-        <div class="brief-row">
-          <button type="button" class="link" id="preflight-btn">Проверить бриф</button>
-          <a class="link" href="/api/brief-template">Скачать шаблон брифа</a>
+
+        <div id="structured-panel">
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Загрузить бриф">
+            <input type="file" id="brief-file" accept=".md,.markdown,text/markdown,text/plain" hidden>
+            <p>Перетащите файл сюда или <button type="button" class="link" id="choose-brief">выберите на компьютере</button></p>
+            <small>Можно вставить текст брифа в поле ниже</small>
+          </div>
+          <textarea id="brief-text" spellcheck="false" placeholder="Сюда можно вставить содержимое брифа целиком — вместе с YAML-шапкой..." aria-label="Текст брифа"></textarea>
+          <div class="brief-row">
+            <button type="button" class="link" id="preflight-btn">Проверить бриф</button>
+            <a class="link" href="/api/brief-template">Скачать шаблон брифа</a>
+          </div>
+          <p class="preflight" id="preflight-status" aria-live="polite"></p>
         </div>
-        <p class="preflight" id="preflight-status" aria-live="polite"></p>
+
+        <div id="plain-panel" class="hidden">
+          <div class="field">
+            <label for="plain-text">Текст задания</label>
+            <textarea id="plain-text" spellcheck="false" placeholder="Опишите тему и требования обычными словами. Например: «Нужна статья о… для…, чтобы читатель понял…»" aria-label="Текст задания"></textarea>
+            <div class="brief-row">
+              <button type="button" class="link" id="plain-choose-file">Загрузить из .txt или .md</button>
+              <input type="file" id="plain-file" accept=".txt,.md,.markdown,text/plain,text/markdown" hidden>
+            </div>
+          </div>
+          <p class="hint plain-hint">Строки «Название: …» (или «Тема: …»), «Аудитория: …», «Цель: …», «Тон: …», «Разделы: …» будут использованы как поля брифа. Остальное сервис заполнит значениями по умолчанию.</p>
+
+          <div class="sources-head">
+            <div>
+              <h3 class="sources-title">Источники</h3>
+              <p class="hint">От 3 до 5 источников: название, издатель, URL, дата и выдержка. Автор сможет опираться только на них.</p>
+            </div>
+            <button type="button" class="link" id="add-source-btn">Добавить источник</button>
+          </div>
+          <div class="sources-list" id="sources-list"></div>
+
+          <div class="brief-row convert-row">
+            <button type="button" class="btn btn-secondary" id="convert-btn">Преобразовать в бриф</button>
+            <span class="hint">Бриф откроется на вкладке «Готовый бриф» — его можно проверить и отредактировать перед запуском.</span>
+          </div>
+          <p class="preflight" id="convert-status" aria-live="polite"></p>
+        </div>
       </div>
 
       <div class="step">
@@ -375,6 +440,17 @@
       const briefFile = el("brief-file");
       const dropzone = el("dropzone");
       const preflightStatus = el("preflight-status");
+      const modeStructured = el("mode-structured");
+      const modePlain = el("mode-plain");
+      const structuredPanel = el("structured-panel");
+      const plainPanel = el("plain-panel");
+      const plainText = el("plain-text");
+      const plainFile = el("plain-file");
+      const plainChooseFile = el("plain-choose-file");
+      const addSourceBtn = el("add-source-btn");
+      const sourcesList = el("sources-list");
+      const convertBtn = el("convert-btn");
+      const convertStatus = el("convert-status");
       const providerSelect = el("provider");
       const baseUrlField = el("base-url-field");
       const baseUrlInput = el("base-url");
@@ -412,6 +488,9 @@
       let preflightTimer = null;
       let preflightSeq = 0;
       let resultLoadedFor = null;
+      let briefMode = "structured";
+      let runActive = false;
+      let sourceKey = 0;
 
       if (bootstrap.word_count && bootstrap.word_count.min && bootstrap.word_count.max) {
         el("word-count-hint").textContent =
@@ -593,6 +672,183 @@
         preflightTimer = setTimeout(runPreflight, 450);
       }
 
+      function updateStartButton() {
+        startBtn.disabled = runActive || briefMode === "plain";
+        startBtn.textContent = runActive ? "Выполняется…" : "Запустить";
+        startBtn.title = briefMode === "plain" && !runActive
+          ? "Сначала преобразуйте текст задания в бриф."
+          : "";
+      }
+
+      function updateWordCountHint() {
+        const range = bootstrap.word_count;
+        const suffix = range && range.min && range.max
+          ? " Объём по брифу: " + range.min + "–" + range.max + " слов."
+          : "";
+        el("word-count-hint").textContent = (
+          briefMode === "plain"
+            ? "Обычный текст задания и отдельный блок источников."
+            : "Файл .md с YAML-шапкой и источниками."
+        ) + suffix;
+      }
+
+      function setBriefMode(mode, clearError = true) {
+        briefMode = mode;
+        const plain = mode === "plain";
+        structuredPanel.classList.toggle("hidden", plain);
+        plainPanel.classList.toggle("hidden", !plain);
+        modeStructured.classList.toggle("active", !plain);
+        modePlain.classList.toggle("active", plain);
+        modeStructured.setAttribute("aria-selected", String(!plain));
+        modePlain.setAttribute("aria-selected", String(plain));
+        updateWordCountHint();
+        if (clearError) {
+          clearFormError();
+        }
+        updateStartButton();
+      }
+
+      function todayIso() {
+        const now = new Date();
+        const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+        return local.toISOString().slice(0, 10);
+      }
+
+      function refreshSourceRows() {
+        const cards = Array.from(sourcesList.children);
+        cards.forEach((card, index) => {
+          const title = card.querySelector(".source-title");
+          if (title) {
+            title.textContent = "Источник " + (index + 1);
+          }
+          const remove = card.querySelector(".source-remove");
+          if (remove) {
+            remove.disabled = cards.length <= 3;
+          }
+        });
+        addSourceBtn.disabled = cards.length >= 5;
+        addSourceBtn.title = cards.length >= 5
+          ? "Можно добавить не более пяти источников."
+          : "";
+      }
+
+      function addSourceRow() {
+        if (sourcesList.children.length >= 5) {
+          return;
+        }
+        sourceKey += 1;
+        const key = sourceKey;
+        const card = document.createElement("article");
+        card.className = "source-card";
+        card.dataset.key = String(key);
+        card.innerHTML = `
+          <div class="source-head">
+            <strong class="source-title">Источник</strong>
+            <button type="button" class="link source-remove">Удалить</button>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="src-${key}-title">Название</label>
+              <input id="src-${key}-title" data-field="title" type="text" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="src-${key}-publisher">Издатель</label>
+              <input id="src-${key}-publisher" data-field="publisher" type="text" autocomplete="off">
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="src-${key}-url">URL</label>
+              <input id="src-${key}-url" data-field="url" type="url" autocomplete="off" placeholder="https://...">
+            </div>
+            <div class="field">
+              <label for="src-${key}-date">Дата получения</label>
+              <input id="src-${key}-date" data-field="retrieved_at" type="date">
+            </div>
+          </div>
+          <div class="field">
+            <label for="src-${key}-excerpt">Выдержка с фактами</label>
+            <textarea id="src-${key}-excerpt" data-field="excerpt" spellcheck="false" placeholder="Краткая выдержка или конспект фактов из источника"></textarea>
+          </div>
+        `;
+        const dateInput = card.querySelector('[data-field="retrieved_at"]');
+        if (dateInput) {
+          dateInput.value = todayIso();
+        }
+        const remove = card.querySelector(".source-remove");
+        if (remove) {
+          remove.addEventListener("click", () => {
+            if (sourcesList.children.length <= 3) {
+              return;
+            }
+            card.remove();
+            refreshSourceRows();
+          });
+        }
+        sourcesList.appendChild(card);
+        refreshSourceRows();
+      }
+
+      function collectSources() {
+        return Array.from(sourcesList.children).map((card) => {
+          const source = {};
+          card.querySelectorAll("[data-field]").forEach((input) => {
+            source[input.dataset.field] = input.value.trim();
+          });
+          return source;
+        });
+      }
+
+      function setConvertStatus(kind, text) {
+        convertStatus.className = "preflight" + (kind ? " " + kind : "");
+        convertStatus.textContent = text;
+      }
+
+      async function loadPlainFile(file) {
+        if (!file) {
+          return;
+        }
+        clearFormError();
+        try {
+          plainText.value = await file.text();
+          setConvertStatus(
+            "ok",
+            "Файл загружен: " + file.name + ". Проверьте текст и нажмите «Преобразовать в бриф»."
+          );
+        } catch (error) {
+          showFormError("Не удалось прочитать файл: " + error.message);
+        }
+      }
+
+      async function convertBrief() {
+        clearFormError();
+        const text = plainText.value;
+        if (!text.trim()) {
+          showFormError("Вставьте текст задания.");
+          plainText.focus();
+          return;
+        }
+        convertBtn.disabled = true;
+        convertBtn.textContent = "Собираем…";
+        setConvertStatus("", "Собираем бриф…");
+        try {
+          const data = await api("/api/convert-brief", {
+            plain_text: text,
+            sources: collectSources()
+          });
+          briefText.value = data.brief_markdown;
+          setBriefMode("structured");
+          setPreflight("ok", "Бриф собран: " + data.brief_id + ". Проверьте текст перед запуском.");
+          await runPreflight();
+          briefText.scrollIntoView({ behavior: "smooth", block: "center" });
+        } catch (error) {
+          setConvertStatus("bad", error.message);
+        } finally {
+          convertBtn.disabled = false;
+          convertBtn.textContent = "Преобразовать в бриф";
+        }
+      }
+
       async function loadFile(file) {
         if (!file) {
           return;
@@ -644,6 +900,17 @@
       });
       briefText.addEventListener("input", schedulePreflight);
       el("preflight-btn").addEventListener("click", runPreflight);
+      modeStructured.addEventListener("click", () => setBriefMode("structured"));
+      modePlain.addEventListener("click", () => setBriefMode("plain"));
+      plainChooseFile.addEventListener("click", () => plainFile.click());
+      plainFile.addEventListener("change", () => {
+        if (plainFile.files.length) {
+          loadPlainFile(plainFile.files[0]);
+        }
+        plainFile.value = "";
+      });
+      addSourceBtn.addEventListener("click", addSourceRow);
+      convertBtn.addEventListener("click", convertBrief);
       providerSelect.addEventListener("change", () => {
         applyProvider(providerSelect.value, false);
         clearFormError();
@@ -751,8 +1018,8 @@
             : "Запуск был прерван. Нажмите «Продолжить» — конвейер продолжит с последнего завершённого этапа.";
         }
 
-        startBtn.disabled = !!run.active;
-        startBtn.textContent = run.active ? "Выполняется…" : "Запустить";
+        runActive = !!run.active;
+        updateStartButton();
         emptyHint.classList.add("hidden");
 
         if (run.result_available) {
@@ -802,8 +1069,8 @@
           renderRun(data.run);
         } catch (error) {
           clearTimeout(pollTimer);
-          startBtn.disabled = false;
-          startBtn.textContent = "Запустить";
+          runActive = false;
+          updateStartButton();
           if (error.message) {
             showFormError(error.message);
           }
@@ -812,6 +1079,10 @@
 
       async function startRun() {
         clearFormError();
+        if (briefMode === "plain") {
+          showFormError("Сначала нажмите «Преобразовать в бриф».");
+          return;
+        }
         const text = briefText.value;
         if (!text.trim()) {
           showFormError("Вставьте или загрузите бриф.");
@@ -844,6 +1115,7 @@
           showFormError("Введите API-ключ или включите демо-режим.");
           return;
         }
+        runActive = true;
         startBtn.disabled = true;
         startBtn.textContent = "Запускаем…";
         try {
@@ -853,8 +1125,8 @@
           await pollRun(data.run_id);
         } catch (error) {
           showFormError(error.message);
-          startBtn.disabled = false;
-          startBtn.textContent = "Запустить";
+          runActive = false;
+          updateStartButton();
         }
       }
 
@@ -910,6 +1182,10 @@
         }
       });
 
+      setBriefMode("structured", false);
+      for (let i = 0; i < 3; i += 1) {
+        addSourceRow();
+      }
       buildProviders();
       updateDemoState();
       loadLatestRun();

@@ -17,6 +17,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from orchestrator import initialize_run  # noqa: E402
+from pipeline_common import parse_brief, read_yaml  # noqa: E402
 from validate_artifacts import validate_run  # noqa: E402
 from web_app import (  # noqa: E402
     WebHandler,
@@ -153,6 +154,10 @@ class WebAppHttpTests(unittest.TestCase):
             "http://127.0.0.1:8765/",
         )
         self.assertIn("id=\"brief-text\"", page)
+        self.assertIn("id=\"mode-plain\"", page)
+        self.assertIn("id=\"plain-panel\"", page)
+        self.assertIn("id=\"sources-list\"", page)
+        self.assertIn("id=\"convert-btn\"", page)
         self.assertIn("id=\"provider\"", page)
         self.assertNotIn("{{BOOTSTRAP_JSON}}", page)
         self.assertNotIn("{{CSRF_TOKEN}}", page)
@@ -183,6 +188,86 @@ class WebAppHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(data["ok"])
         self.assertIn("YAML", data["error"])
+
+    @staticmethod
+    def plain_sources() -> list[dict[str, str]]:
+        return [
+            {
+                "title": f"Источник {index}",
+                "publisher": "Издатель",
+                "url": f"https://example.org/source-{index}",
+                "retrieved_at": "2026-12-18",
+                "excerpt": f"Факт из источника {index}.",
+            }
+            for index in range(1, 4)
+        ]
+
+    def test_convert_plain_text_and_sources_to_brief(self) -> None:
+        plain_text = (
+            "Название: Как это работает\n"
+            "Аудитория: Разработчики\n"
+            "Цель: Проверить преобразование обычного текста\n"
+            "Тон: Спокойный и понятный\n"
+            "Разделы: Введение; Основная часть; Заключение\n\n"
+            "Нужно объяснить, как сервис собирает бриф из обычного текста."
+        )
+        status, data = self.post_json(
+            "/api/convert-brief",
+            {"plain_text": plain_text, "sources": self.plain_sources()},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["brief_id"].startswith("text-"))
+        self.assertFalse(
+            (self.project / "briefs" / f"{data['brief_id']}.md").exists()
+        )
+
+        limits = read_yaml(self.project / "config" / "limits.yaml")
+        metadata = parse_brief(data["brief_markdown"], limits)
+        self.assertEqual(metadata["brief_id"], data["brief_id"])
+        self.assertEqual(metadata["title"], "Как это работает")
+        self.assertEqual(metadata["audience"], "Разработчики")
+        self.assertEqual(
+            metadata["goal"], "Проверить преобразование обычного текста"
+        )
+        self.assertEqual(metadata["tone"], "Спокойный и понятный")
+        self.assertEqual(
+            metadata["required_sections"],
+            ["Введение", "Основная часть", "Заключение", "Источники"],
+        )
+        self.assertEqual([source["id"] for source in metadata["sources"]], ["S1", "S2", "S3"])
+        self.assertIn(
+            "Нужно объяснить, как сервис собирает бриф",
+            data["brief_markdown"],
+        )
+
+        status, preflight = self.post_json(
+            "/api/preflight", {"brief_text": data["brief_markdown"]}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(preflight["ok"])
+
+    def test_convert_plain_text_rejects_incomplete_sources_and_structured_brief(
+        self,
+    ) -> None:
+        status, data = self.post_json(
+            "/api/convert-brief",
+            {"plain_text": "Обычный текст задания", "sources": self.plain_sources()[:2]},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(data["ok"])
+        self.assertIn("3–5", data["error"])
+
+        status, data = self.post_json(
+            "/api/convert-brief",
+            {
+                "plain_text": "---\nbrief_id: brief-01\n---\n\nТекст",
+                "sources": self.plain_sources(),
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(data["ok"])
+        self.assertIn("Готовый бриф", data["error"])
 
     def test_csrf_and_foreign_host_are_rejected(self) -> None:
         status, data = self.post_json(
