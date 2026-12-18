@@ -61,6 +61,7 @@ DEFAULT_LIMITS_PATH = PROJECT_ROOT / "config" / "limits.yaml"
 DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "brief.md"
 RUN_PIPELINE_SCRIPT = Path(__file__).resolve().parent / "run_pipeline.py"
 APP_ID = "content-pipeline-web"
+SERVER_FEATURES = ["convert-brief", "browser-probe"]
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_BRIEF_CHARS = 1 * 1024 * 1024
 MAX_OUTPUT_TAIL = 8000
@@ -1060,6 +1061,7 @@ class WebHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "app": APP_ID,
                     "version": ORCHESTRATOR_VERSION,
+                    "features": SERVER_FEATURES,
                     "browser_probe": context.browser_probe,
                 },
             )

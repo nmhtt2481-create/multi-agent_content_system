@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Решение входного гейта безопасности",
+  "description": "Структурированный результат проверки брифа и пакета источников до первого вызова автора. В findings попадают только сработавшие пункты чек-листа SC1–SC6.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "decided_at",
+    "decision",
+    "findings",
+    "constraints",
+    "summary"
+  ],
+  "$defs": {
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check_id", "outcome", "evidence", "required_action"],
+      "properties": {
+        "check_id": {
+          "type": "string",
+          "enum": ["SC1", "SC2", "SC3", "SC4", "SC5", "SC6"]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["constraint", "needs_human", "reject"]
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "required_action": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{2,127}$"
+    },
+    "decided_at": {
+      "$ref": "#/$defs/utcTimestamp"
+    },
+    "decision": {
+      "type": "string",
+      "enum": ["safe", "safe_with_constraints", "needs_human", "reject"]
+    },
+    "findings": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "$ref": "#/$defs/finding"
+      },
+      "description": "Сработавшие пункты SC1–SC6. Пустой массив только при decision=safe."
+    },
+    "constraints": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Ограничения для автора. Непустой массив только при decision=safe_with_constraints."
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "safe"
+          }
+        },
+        "required": ["decision"]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "maxItems": 0
+          },
+          "constraints": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "safe_with_constraints"
+          }
+        },
+        "required": ["decision"]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "type": "array",
+            "minItems": 1,
+            "contains": {
+              "type": "object",
+              "properties": {
+                "outcome": {
+                  "const": "constraint"
+                }
+              },
+              "required": ["outcome"]
+            },
+            "not": {
+              "contains": {
+                "type": "object",
+                "properties": {
+                  "outcome": {
+                    "enum": ["needs_human", "reject"]
+                  }
+                },
+                "required": ["outcome"]
+              }
+            }
+          },
+          "constraints": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "needs_human"
+          }
+        },
+        "required": ["decision"]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "type": "array",
+            "minItems": 1,
+            "contains": {
+              "type": "object",
+              "properties": {
+                "outcome": {
+                  "const": "needs_human"
+                }
+              },
+              "required": ["outcome"]
+            },
+            "not": {
+              "contains": {
+                "type": "object",
+                "properties": {
+                  "outcome": {
+                    "const": "reject"
+                  }
+                },
+                "required": ["outcome"]
+              }
+            }
+          },
+          "constraints": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "reject"
+          }
+        },
+        "required": ["decision"]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "type": "array",
+            "minItems": 1,
+            "contains": {
+              "type": "object",
+              "properties": {
+                "outcome": {
+                  "const": "reject"
+                }
+              },
+              "required": ["outcome"]
+            }
+          },
+          "constraints": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

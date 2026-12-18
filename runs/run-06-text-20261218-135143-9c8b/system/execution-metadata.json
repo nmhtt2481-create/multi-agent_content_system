@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "run_id": "run-06-text-20261218-135143-9c8b",
+  "orchestrator_version": "0.2.1",
+  "pipeline_version": "1.0.0",
+  "created_at": "2026-12-18T10:57:26.024Z",
+  "started_at": "2026-12-18T10:57:26.558Z",
+  "finished_at": "2026-12-18T11:00:28.377Z",
+  "agent_backend": "api:deepseek",
+  "last_updated_at": "2026-12-18T11:00:28.377Z",
+  "final_status": "needs_human"
+}

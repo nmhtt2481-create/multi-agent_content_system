@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Событие журнала аудита",
+  "description": "Одна строка audit/run.jsonl. События пишет только оркестратор. event_hash = SHA-256 от канонического JSON объекта без поля event_hash: UTF-8, ключи по возрастанию кодовых точек, без пробелов, без ASCII-экранирования, только целые числа. В хеш не входит перевод строки JSONL. Для первого события previous_hash равен 64 нулям.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "run_id",
+    "timestamp",
+    "stage",
+    "actor",
+    "action",
+    "iteration",
+    "decision",
+    "reason",
+    "previous_hash",
+    "event_hash"
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "event_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{2,127}$"
+    },
+    "timestamp": {
+      "$ref": "#/$defs/utcTimestamp"
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "intake",
+        "safety_gate",
+        "author_draft",
+        "verifier_review",
+        "iteration_router",
+        "author_revision",
+        "finalize",
+        "escalate",
+        "cancel"
+      ]
+    },
+    "actor": {
+      "type": "string",
+      "enum": ["orchestrator", "author", "verifier"]
+    },
+    "action": {
+      "type": "string",
+      "description": "run_created — запуск создан; run_started — начат первый этап; run_resumed — продолжение после сбоя; safety_gate_completed — решение гейта; draft_created — автор вернул черновик; review_completed — вердикт проверяющего; revision_limit_reached — исчерпан лимит правок; run_approved/run_needs_human/run_failed/run_cancelled — итог запуска; model_call_failed — неудачная попытка вызова модели.",
+      "enum": [
+        "run_created",
+        "run_started",
+        "run_resumed",
+        "safety_gate_completed",
+        "draft_created",
+        "review_completed",
+        "revision_limit_reached",
+        "run_approved",
+        "run_needs_human",
+        "run_failed",
+        "run_cancelled",
+        "model_call_failed"
+      ]
+    },
+    "iteration": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "decision": {
+      "type": ["string", "null"],
+      "description": "Решение этапа, если оно есть. Для событий без решения — null.",
+      "enum": [
+        null,
+        "safe",
+        "safe_with_constraints",
+        "approved",
+        "revision_required",
+        "needs_human",
+        "reject"
+      ]
+    },
+    "reason": {
+      "type": ["string", "null"]
+    },
+    "previous_hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "event_hash": {
+      "$ref": "#/$defs/sha256"
+    }
+  }
+}

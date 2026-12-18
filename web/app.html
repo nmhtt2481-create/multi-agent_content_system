@@ -307,7 +307,7 @@
           <div class="sources-head">
             <div>
               <h3 class="sources-title">Источники</h3>
-              <p class="hint">От 3 до 5 источников: название, издатель, URL, дата и выдержка. Автор сможет опираться только на них.</p>
+              <p class="hint">От 1 до 5 источников: название, издатель, URL, дата и выдержка. Автор сможет опираться только на них.</p>
             </div>
             <button type="button" class="link" id="add-source-btn">Добавить источник</button>
           </div>
@@ -723,7 +723,7 @@
           }
           const remove = card.querySelector(".source-remove");
           if (remove) {
-            remove.disabled = cards.length <= 3;
+            remove.disabled = cards.length <= 1;
           }
         });
         addSourceBtn.disabled = cards.length >= 5;
@@ -778,7 +778,7 @@
         const remove = card.querySelector(".source-remove");
         if (remove) {
           remove.addEventListener("click", () => {
-            if (sourcesList.children.length <= 3) {
+            if (sourcesList.children.length <= 1) {
               return;
             }
             card.remove();
@@ -842,7 +842,11 @@
           await runPreflight();
           briefText.scrollIntoView({ behavior: "smooth", block: "center" });
         } catch (error) {
-          setConvertStatus("bad", error.message);
+          let message = error.message;
+          if (message.toLowerCase().includes("страница не найдена")) {
+            message += " Возможно, запущен старый сервер: закройте его окно и снова запустите start.bat.";
+          }
+          setConvertStatus("bad", message);
         } finally {
           convertBtn.disabled = false;
           convertBtn.textContent = "Преобразовать в бриф";
@@ -1151,6 +1155,23 @@
         }
       }
 
+      async function checkServerFeatures() {
+        try {
+          const health = await api("/api/health");
+          if (
+            !Array.isArray(health.features) ||
+            !health.features.includes("convert-brief")
+          ) {
+            showFormError(
+              "Страница уже обновлена, а сервер ещё старый. " +
+              "Полностью закройте окно сервиса и снова запустите start.bat."
+            );
+          }
+        } catch (error) {
+          // Страница уже загружена; отдельная проверка здоровья не блокирует работу.
+        }
+      }
+
       async function loadLatestRun() {
         try {
           const data = await api("/api/run/latest");
@@ -1183,11 +1204,10 @@
       });
 
       setBriefMode("structured", false);
-      for (let i = 0; i < 3; i += 1) {
-        addSourceRow();
-      }
+      addSourceRow();
       buildProviders();
       updateDemoState();
+      checkServerFeatures();
       loadLatestRun();
     })();
   </script>

@@ -136,6 +136,7 @@ class WebAppHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         health = json.loads(body)
         self.assertEqual(health["app"], "content-pipeline-web")
+        self.assertIn("convert-brief", health["features"])
 
         status, headers, page = self.request(
             "GET", "/?browser_probe=probe-test-1"
@@ -252,11 +253,26 @@ class WebAppHttpTests(unittest.TestCase):
     ) -> None:
         status, data = self.post_json(
             "/api/convert-brief",
-            {"plain_text": "Обычный текст задания", "sources": self.plain_sources()[:2]},
+            {"plain_text": "Обычный текст задания", "sources": []},
         )
         self.assertEqual(status, 200)
         self.assertFalse(data["ok"])
-        self.assertIn("3–5", data["error"])
+        self.assertIn("1–5", data["error"])
+
+        status, data = self.post_json(
+            "/api/convert-brief",
+            {
+                "plain_text": "Обычный текст задания",
+                "sources": self.plain_sources()[:1],
+            },
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        metadata = parse_brief(
+            data["brief_markdown"],
+            read_yaml(self.project / "config" / "limits.yaml"),
+        )
+        self.assertEqual(len(metadata["sources"]), 1)
 
         status, data = self.post_json(
             "/api/convert-brief",
