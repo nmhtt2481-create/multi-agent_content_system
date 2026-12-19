@@ -52,6 +52,67 @@
 4. Проверяющий оценивает черновик по рубрике и выносит вердикт с доказательствами. При замечаниях автор исправляет текст, после чего проверка повторяется.
 5. После прохождения рубрики появляются итоговый черновик и акт утверждения; на странице можно посмотреть текст и скачать `.md`. При исчерпании лимита правок или необходимости решения человека запуск останавливается в статусе `needs_human`.
 
+## Как устроен запуск: поток данных
+
+```mermaid
+flowchart TD
+    FORM["web/app.html: форма брифа"] -->|"POST /api/runs"| WEB["scripts/web_app.py"]
+    WEB -->|"валидирует и сохраняет выбор"| SEL["config/model-selection.json"]
+    WEB -->|"сохраняет текст брифа"| BRIEF["briefs/{brief_id}.md"]
+    WEB -->|"initialize_run() в процессе сервера"| INIT["orchestrator.initialize_run()"]
+    REG["config/model-registry.json"] --> INIT
+    SEL --> INIT
+    BRIEF --> INIT
+    INIT -->|"пишет и замораживает"| MAN["runs/{run_id}/manifest.json"]
+    INIT -->|"создаёт"| STATUS["status.json и audit/run.jsonl"]
+    WEB -->|"subprocess.Popen: run_pipeline.py resume --run-id ...; ключ через env"| CLI["scripts/run_pipeline.py"]
+    CLI -->|"Orchestrator(run_dir, backend)"| ORCH["scripts/orchestrator.py"]
+    MAN -->|"читает"| ORCH
+    ORCH -->|"_model_bindings_from_manifest()"| MB["ModelBinding для автора и проверяющего"]
+    MB -->|"provider, model, generation, base_url"| BACK["API-бэкенд"]
+    BACK -->|"запросы к выбранным моделям"| API["DeepSeek / OpenAI-совместимый API"]
+```
+
+**Кто создаёт `manifest.json`.** Его создаёт `initialize_run()` из
+[`scripts/orchestrator.py`](../scripts/orchestrator.py): после preflight и
+заморозки входов она пишет манифест, начальный статус и первое событие аудита.
+При запуске из веб-интерфейса `initialize_run()` вызывается прямо в процессе
+[`scripts/web_app.py`](../scripts/web_app.py) (в обработчике `/api/runs`), ещё
+до дочернего процесса. При запуске из CLI команда `run_pipeline.py run`
+вызывает ту же функцию сама. `resume` и повторное открытие старого запуска
+манифест не пересоздают — он уже лежит в `runs/<run_id>/`.
+
+**Как `web_app.py` запускает конвейер.** Веб-сервер не ждёт выполнения в
+HTTP-обработчике: он запускает дочерний процесс через `subprocess.Popen`.
+Команда имеет вид:
+
+```text
+run_pipeline.py resume --run-id <id> --project-root <root> --runs-dir <runs>
+                       --agent-backend api|stub
+```
+
+Ключ API попадает только в окружение дочернего процесса (`DEEPSEEK_API_KEY`
+или `OPENAI_COMPATIBLE_API_KEY`), а вывод процесса перекачивается в лог.
+Веб-сервер затем читает `status.json` и показывает этапы на странице. Поэтому
+новая веб-заявка выглядит как «`initialize_run()` → `subprocess.Popen`
+(`resume`)», а не как вызов `run_pipeline.py run`.
+
+**Как выбор моделей становится `ModelBinding`.** Веб-форма отправляет
+провайдера, модели и (для OpenAI-совместимого провайдера) `base_url`;
+`web_app.py` проверяет их по реестру и сохраняет в
+[`config/model-selection.json`](../config/model-selection.json). Затем
+`initialize_run()` вызывает `_resolve_model_bindings()`: она объединяет выбор с
+параметрами генерации из [`config/pipeline.yaml`](../config/pipeline.yaml) и
+записывает результат в раздел `models` манифеста. При старте дочернего
+процесса `Orchestrator._load_runtime()` читает манифест, а
+`_model_bindings_from_manifest()` создаёт из него два объекта `ModelBinding`
+(класс в [`scripts/agent_backend.py`](../scripts/agent_backend.py)) — для
+автора и проверяющего. Эти объекты передаются в запросы к бэкенду и содержат
+`provider`, `model`, `temperature`, `max_output_tokens`, `thinking` и, при
+наличии, `base_url`. Изменение `config/model-selection.json` после создания
+запуска на старый запуск не влияет: источник истины для него — манифест. Ключ
+API в выбор моделей, манифест и `ModelBinding` не попадает.
+
 ## Что входит в первую версию
 
 - Файловый оркестратор на Python: `intake`, `safety_gate`, `author_draft`, `verifier_review`, `finalize`, ветки эскалации и отмены.
