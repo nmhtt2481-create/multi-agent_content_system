@@ -40,6 +40,10 @@ PROVIDER_ID = "deepseek"
 CUSTOM_PROVIDER_ID = "openai-compatible"
 API_KEY_ENV = "DEEPSEEK_API_KEY"
 CUSTOM_API_KEY_ENV = "OPENAI_COMPATIBLE_API_KEY"
+PROVIDER_LABELS = {
+    PROVIDER_ID: "DeepSeek API",
+    CUSTOM_PROVIDER_ID: "OpenAI-совместимый API",
+}
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_TIMEOUT_SECONDS = 180.0
 MAX_RESPONSE_BYTES = 4_000_000
@@ -51,7 +55,7 @@ _VERDICT_METADATA_FIELDS = frozenset(
 
 
 class DeepSeekAgentBackend:
-    """Вызовы DeepSeek Chat Completions без инструментов и без файлового доступа."""
+    """Вызовы Chat Completions выбранного провайдера без инструментов и файлов."""
 
     name = "api"
 
@@ -132,7 +136,7 @@ class DeepSeekAgentBackend:
                     "API-ключ не хранится в проекте."
                 )
             endpoint = self._endpoint
-            provider_label = "DeepSeek API"
+            provider_label = PROVIDER_LABELS[PROVIDER_ID]
             include_thinking = True
         elif model.provider == CUSTOM_PROVIDER_ID:
             api_key = os.environ.get(CUSTOM_API_KEY_ENV, "").strip()
@@ -146,7 +150,7 @@ class DeepSeekAgentBackend:
                     "Для провайдера openai-compatible не указан base_url."
                 )
             endpoint = _chat_endpoint(model.base_url)
-            provider_label = "OpenAI-совместимый API"
+            provider_label = PROVIDER_LABELS[CUSTOM_PROVIDER_ID]
             include_thinking = False
         else:
             raise AgentFatalError(
@@ -170,7 +174,7 @@ class DeepSeekAgentBackend:
             api_key=api_key,
             provider_label=provider_label,
         )
-        return self._extract_content(raw)
+        return self._extract_content(raw, provider_label)
 
     def _post(
         self,
@@ -232,44 +236,61 @@ class DeepSeekAgentBackend:
         return message[:800]
 
     @staticmethod
-    def _extract_content(raw: bytes) -> str:
+    def _extract_content(raw: bytes, provider_label: str) -> str:
         if len(raw) > MAX_RESPONSE_BYTES:
-            raise AgentOutputError("Ответ DeepSeek API превысил допустимый размер")
+            raise AgentOutputError(
+                f"{provider_label}: ответ превысил допустимый размер"
+            )
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise AgentOutputError("Ответ DeepSeek API не является корректным UTF-8") from exc
+            raise AgentOutputError(
+                f"{provider_label}: ответ не является корректным UTF-8"
+            ) from exc
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise AgentOutputError("Ответ DeepSeek API не является корректным JSON") from exc
+            raise AgentOutputError(
+                f"{provider_label}: ответ не является корректным JSON"
+            ) from exc
         if not isinstance(data, Mapping):
-            raise AgentOutputError("Ответ DeepSeek API должен быть JSON-объектом")
+            raise AgentOutputError(
+                f"{provider_label}: ответ должен быть JSON-объектом"
+            )
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
-            raise AgentOutputError("В ответе DeepSeek API отсутствует choices")
+            raise AgentOutputError(f"{provider_label}: в ответе нет choices")
         choice = choices[0]
         if not isinstance(choice, Mapping):
-            raise AgentOutputError("Элемент choices в ответе DeepSeek API имеет неверный формат")
+            raise AgentOutputError(
+                f"{provider_label}: элемент choices имеет неверный формат"
+            )
         finish_reason = choice.get("finish_reason")
         if finish_reason in ("insufficient_system_resource", "aborted"):
             raise AgentTransientError(
-                f"DeepSeek API прервал генерацию: {finish_reason}"
+                f"{provider_label} прервал генерацию: {finish_reason}"
             )
         if finish_reason == "length":
-            raise AgentOutputError("DeepSeek API обрезал ответ по лимиту токенов")
+            raise AgentOutputError(
+                f"{provider_label} обрезал ответ по лимиту токенов"
+            )
         if finish_reason == "content_filter":
             raise AgentPolicyBlockError(
-                "DeepSeek API заблокировал ответ политикой содержимого"
+                f"{provider_label} заблокировал ответ политикой содержимого"
             )
         if finish_reason not in ("stop", None):
-            raise AgentOutputError(f"DeepSeek API завершил ответ с finish_reason={finish_reason!r}")
+            raise AgentOutputError(
+                f"{provider_label} завершил ответ с "
+                f"finish_reason={finish_reason!r}"
+            )
         message = choice.get("message")
         if not isinstance(message, Mapping):
-            raise AgentOutputError("В ответе DeepSeek API отсутствует message")
+            raise AgentOutputError(f"{provider_label}: в ответе нет message")
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise AgentOutputError("DeepSeek API вернул пустой содержательный ответ")
+            raise AgentOutputError(
+                f"{provider_label} вернул пустой содержательный ответ"
+            )
         return content
 
     # -- разбор структурированных ответов ---------------------------------

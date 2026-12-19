@@ -638,6 +638,36 @@ class DeepSeekBackendTests(FakeServerTestCase):
                 )
         self.assertEqual(self.server.requests, [])
 
+    def test_custom_provider_errors_use_provider_label(self) -> None:
+        backend = DeepSeekAgentBackend(api_key="")
+        with patch.dict(os.environ, {"OPENAI_COMPATIBLE_API_KEY": "aggregator-key"}):
+            self.server.responder = lambda _i, _r: (200, {"choices": []})
+            with self.assertRaises(AgentOutputError) as raised:
+                backend.safety_gate(
+                    make_safety_request(
+                        provider="openai-compatible",
+                        model="provider/model-name",
+                        base_url=self.base_url,
+                    )
+                )
+            self.assertIn("OpenAI-совместимый API", str(raised.exception))
+            self.assertNotIn("DeepSeek", str(raised.exception))
+
+            self.server.responder = lambda _i, _r: (
+                401,
+                {"error": {"message": "bad credential"}},
+            )
+            with self.assertRaises(AgentFatalError) as raised_http:
+                backend.safety_gate(
+                    make_safety_request(
+                        provider="openai-compatible",
+                        model="provider/model-name",
+                        base_url=self.base_url,
+                    )
+                )
+            self.assertIn("OpenAI-совместимый API", str(raised_http.exception))
+            self.assertNotIn("DeepSeek", str(raised_http.exception))
+
 
 def fake_brief_draft() -> str:
     title = str(BRIEF_METADATA["title"])
