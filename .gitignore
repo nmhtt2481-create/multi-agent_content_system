@@ -5,6 +5,10 @@ __pycache__/
 .pytest_cache/
 .venv/
 .venv-*/
+.build-venv/
+build/
+dist/
+*.egg-info/
 .tmp/
 
 # Runtime logs (the web service keeps its internal run index here)

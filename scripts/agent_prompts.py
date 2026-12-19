@@ -144,25 +144,69 @@ def _volume_guidance(request: AuthorRequest) -> str:
     target = min(maximum, minimum + 100)
     safe_minimum = min(maximum, minimum + 60)
     required = request.brief_metadata.get("required_sections", [])
+    section_names = [
+        section.strip()
+        for section in required
+        if isinstance(section, str) and section.strip()
+    ]
+    lowered = [section.lower() for section in section_names]
+    has_intro = "введение" in lowered
+    has_conclusion = "заключение" in lowered
+    has_faq = any(section in {"faq", "короткий faq"} for section in lowered)
     content_sections = [
         section
-        for section in required
-        if isinstance(section, str)
-        and section.strip().lower()
-        not in {"введение", "заключение", "источники", "faq", "короткий faq"}
+        for section, lower in zip(section_names, lowered)
+        if lower not in {"введение", "заключение", "источники", "faq", "короткий faq"}
     ]
     content_count = max(1, len(content_sections))
-    reserve = 260
-    per_section = max(90, round(max(0, target - reserve) / content_count))
+    if target < 300:
+        visible_sections = [
+            section
+            for section, lower in zip(section_names, lowered)
+            if lower != "источники"
+        ]
+        if visible_sections:
+            section_guidance = (
+                "Распредели около "
+                f"{target} слов по обязательным разделам "
+                f"({', '.join(visible_sections)}) без раздела «Источники»; "
+                f"не добавляй лишние разделы и не превышай {maximum} слов."
+            )
+        else:
+            section_guidance = (
+                f"Распредели около {target} слов по смыслу без лишних "
+                f"вступлений и не превышай {maximum} слов."
+            )
+    else:
+        fixed_words = (80 if has_intro else 0) + (80 if has_conclusion else 0)
+        if has_faq:
+            fixed_words += 100
+        budget = max(content_count * 50, target - fixed_words)
+        per_section = max(60, round(budget / content_count))
+        parts: list[str] = []
+        if has_intro or has_conclusion:
+            names = []
+            if has_intro:
+                names.append("введение")
+            if has_conclusion:
+                names.append("заключение")
+            parts.append(" и ".join(names) + " — по 70–90 слов")
+        if content_sections:
+            parts.append(
+                f"каждый из {content_count} содержательных H2 — примерно по "
+                f"{per_section} слов"
+            )
+        if has_faq:
+            parts.append("FAQ из трёх вопросов — 90–110 слов")
+        if not parts:
+            parts.append(f"ориентируйся на {target} слов")
+        section_guidance = "; ".join(parts) + "."
 
     lines = [
         f"- Целевой объём — около {target} слов по метрике проекта (без H1 и "
         f"раздела «Источники»). Допустимый диапазон — {minimum}–{maximum}; не "
         f"заканчивай статью раньше {safe_minimum} слов.",
-        "- Ориентир по разделам: введение и заключение — по 70–90 слов; "
-        f"каждый из {content_count} содержательных H2 — примерно по {per_section} "
-        "слов; FAQ из трёх вопросов — 90–110 слов. Если FAQ не нужен, добавь "
-        "эти слова в содержательные разделы.",
+        f"- Ориентир по разделам: {section_guidance}",
     ]
     previous = None
     if request.iteration > 1 and isinstance(request.objective_metrics, Mapping):

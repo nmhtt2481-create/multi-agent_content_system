@@ -49,8 +49,16 @@ class BriefParsingTests(unittest.TestCase):
         self.assertEqual(metadata["word_count"], {"min": 700, "max": 900})
         self.assertEqual(len(metadata["sources"]), 3)
 
-    def test_brief_word_count_must_match_frozen_limits(self) -> None:
-        broken = self.brief_text.replace("  min: 700\n  max: 900", "  min: 600\n  max: 900")
+    def test_brief_word_count_must_be_within_allowed_limits(self) -> None:
+        profile_brief = self.brief_text.replace(
+            "  min: 700\n  max: 900", "  min: 80\n  max: 160"
+        )
+        metadata = parse_brief(profile_brief, self.limits)
+        self.assertEqual(metadata["word_count"], {"min": 80, "max": 160})
+
+        broken = self.brief_text.replace(
+            "  min: 700\n  max: 900", "  min: 10\n  max: 20"
+        )
         with self.assertRaises(BriefValidationError):
             parse_brief(broken, self.limits)
 

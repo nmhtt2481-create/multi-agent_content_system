@@ -147,6 +147,9 @@
     .mode-tab:hover { color: var(--ink); }
     .mode-tab.active { background: #fffdf9; color: var(--ink); box-shadow: 0 1px 4px rgba(61, 50, 31, 0.12); }
     .plain-hint { margin-top: 8px; }
+    .profile-save-row { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+    .profile-save-row input { flex: 1 1 190px; }
+    .profile-save-row .btn { padding: 8px 12px; font-size: 13px; }
     .sources-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 18px; }
     .sources-title { margin: 0 0 2px; font-size: 15px; }
     .sources-list { margin-top: 2px; }
@@ -163,6 +166,15 @@
     .source-remove:disabled, .link:disabled { opacity: 0.45; cursor: not-allowed; text-decoration: none; }
     .convert-row { align-items: center; margin-top: 15px; }
     .convert-row .hint { margin: 0; max-width: 48ch; }
+    .queue-section { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 16px; }
+    .queue-section h3 { margin: 0; font-size: 16px; }
+    .queue-list { list-style: none; padding: 0; margin: 9px 0 0; }
+    .queue-list:empty { display: none; }
+    .queue-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+    .queue-item:last-child { border-bottom: 0; }
+    .queue-item-title { font-weight: 600; }
+    .queue-item small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+    .queue-item .link { font-size: 12px; white-space: nowrap; }
     .brief-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
     .preflight { font-size: 12.5px; color: var(--muted); min-height: 19px; margin: 5px 0 0; }
     .preflight.ok { color: var(--ok); }
@@ -291,9 +303,19 @@
             <a class="link" href="/api/brief-template">Скачать шаблон брифа</a>
           </div>
           <p class="preflight" id="preflight-status" aria-live="polite"></p>
+          <div class="profile-save-row">
+            <input id="profile-name" type="text" maxlength="80" autocomplete="off" placeholder="Название профиля формата">
+            <button type="button" class="btn btn-secondary" id="save-profile-btn">Сохранить как профиль</button>
+          </div>
+          <p class="preflight" id="profile-save-status" aria-live="polite"></p>
         </div>
 
         <div id="plain-panel" class="hidden">
+          <div class="field">
+            <label for="profile-select">Профиль формата</label>
+            <select id="profile-select"></select>
+            <p class="hint" id="profile-hint"></p>
+          </div>
           <div class="field">
             <label for="plain-text">Текст задания</label>
             <textarea id="plain-text" spellcheck="false" placeholder="Опишите тему и требования обычными словами. Например: «Нужна статья о… для…, чтобы читатель понял…»" aria-label="Текст задания"></textarea>
@@ -383,6 +405,7 @@
 
       <div class="actions">
         <button type="button" class="btn btn-primary btn-wide" id="start-btn">Запустить</button>
+        <button type="button" class="btn btn-secondary" id="queue-add-btn">В очередь</button>
         <span class="tiny">Результат появится справа</span>
       </div>
       <div class="error-box hidden" id="form-error" role="alert"></div>
@@ -421,6 +444,17 @@
         </div>
         <pre class="result-text" id="result-text"></pre>
       </section>
+      <section class="queue-section" aria-labelledby="queue-heading">
+        <div class="result-head">
+          <h3 id="queue-heading">Очередь брифов</h3>
+          <div class="result-actions">
+            <button type="button" class="btn btn-secondary" id="queue-run-btn">Запустить очередь</button>
+            <button type="button" class="link" id="queue-clear-btn">Очистить</button>
+          </div>
+        </div>
+        <p class="hint" id="queue-hint">Очередь пуста. Добавьте брифы кнопкой «В очередь».</p>
+        <ul class="queue-list" id="queue-list"></ul>
+      </section>
       <p class="empty-hint" id="empty-hint">Заполните бриф слева, выберите модели и нажмите «Запустить». Здесь появится ход работы и готовый текст.</p>
     </aside>
   </main>
@@ -451,6 +485,16 @@
       const sourcesList = el("sources-list");
       const convertBtn = el("convert-btn");
       const convertStatus = el("convert-status");
+      const profileSelect = el("profile-select");
+      const profileHint = el("profile-hint");
+      const profileName = el("profile-name");
+      const saveProfileBtn = el("save-profile-btn");
+      const profileSaveStatus = el("profile-save-status");
+      const queueAddBtn = el("queue-add-btn");
+      const queueRunBtn = el("queue-run-btn");
+      const queueClearBtn = el("queue-clear-btn");
+      const queueHint = el("queue-hint");
+      const queueList = el("queue-list");
       const providerSelect = el("provider");
       const baseUrlField = el("base-url-field");
       const baseUrlInput = el("base-url");
@@ -491,6 +535,10 @@
       let briefMode = "structured";
       let runActive = false;
       let sourceKey = 0;
+      let profiles = Array.isArray(bootstrap.profiles) ? bootstrap.profiles : [];
+      let queueRunning = false;
+      let queue = [];
+      const QUEUE_STORAGE_KEY = "contentPipeline.queue.v1";
 
       if (bootstrap.word_count && bootstrap.word_count.min && bootstrap.word_count.max) {
         el("word-count-hint").textContent =
@@ -673,23 +721,69 @@
       }
 
       function updateStartButton() {
-        startBtn.disabled = runActive || briefMode === "plain";
-        startBtn.textContent = runActive ? "Выполняется…" : "Запустить";
-        startBtn.title = briefMode === "plain" && !runActive
+        startBtn.disabled = runActive || queueRunning || briefMode === "plain";
+        startBtn.textContent = queueRunning
+          ? "Идёт очередь…"
+          : (runActive ? "Выполняется…" : "Запустить");
+        startBtn.title = briefMode === "plain" && !runActive && !queueRunning
           ? "Сначала преобразуйте текст задания в бриф."
           : "";
+        updateQueueControls();
+      }
+
+      function currentProfile() {
+        return profiles.find((item) => item.id === profileSelect.value) || profiles[0] || null;
+      }
+
+      function setProfileSaveStatus(kind, text) {
+        profileSaveStatus.className = "preflight" + (kind ? " " + kind : "");
+        profileSaveStatus.textContent = text;
+      }
+
+      function updateProfileHint() {
+        const profile = currentProfile();
+        if (!profile) {
+          profileHint.textContent = "";
+          return;
+        }
+        const range = profile.word_count && profile.word_count.min && profile.word_count.max
+          ? " Объём: " + profile.word_count.min + "–" + profile.word_count.max + " слов."
+          : "";
+        profileHint.textContent = (profile.description || "") + range;
+      }
+
+      function buildProfiles(selectedId) {
+        const previous = selectedId || profileSelect.value || bootstrap.default_profile;
+        profileSelect.innerHTML = "";
+        for (const profile of profiles) {
+          const option = document.createElement("option");
+          option.value = profile.id;
+          option.textContent = profile.label;
+          profileSelect.appendChild(option);
+        }
+        const chosen = profiles.find((item) => item.id === previous)
+          || profiles.find((item) => item.id === bootstrap.default_profile)
+          || profiles[0];
+        if (chosen) {
+          profileSelect.value = chosen.id;
+        }
+        updateProfileHint();
+        updateWordCountHint();
       }
 
       function updateWordCountHint() {
-        const range = bootstrap.word_count;
-        const suffix = range && range.min && range.max
-          ? " Объём по брифу: " + range.min + "–" + range.max + " слов."
-          : "";
-        el("word-count-hint").textContent = (
-          briefMode === "plain"
-            ? "Обычный текст задания и отдельный блок источников."
-            : "Файл .md с YAML-шапкой и источниками."
-        ) + suffix;
+        if (briefMode === "plain") {
+          const profile = currentProfile();
+          const range = (profile && profile.word_count) || bootstrap.word_count;
+          const suffix = range && range.min && range.max
+            ? " Объём: " + range.min + "–" + range.max + " слов."
+            : "";
+          el("word-count-hint").textContent =
+            "Обычный текст задания и отдельный блок источников." + suffix;
+          return;
+        }
+        el("word-count-hint").textContent =
+          "Файл .md с YAML-шапкой и источниками.";
       }
 
       function setBriefMode(mode, clearError = true) {
@@ -804,6 +898,41 @@
         convertStatus.textContent = text;
       }
 
+      async function saveProfile() {
+        clearFormError();
+        const name = profileName.value.trim();
+        if (!name) {
+          setProfileSaveStatus("bad", "Укажите название профиля.");
+          profileName.focus();
+          return;
+        }
+        if (!briefText.value.trim()) {
+          setProfileSaveStatus("bad", "Сначала заполните или соберите бриф.");
+          return;
+        }
+        saveProfileBtn.disabled = true;
+        saveProfileBtn.textContent = "Сохраняем…";
+        setProfileSaveStatus("", "Сохраняем профиль…");
+        try {
+          const data = await api("/api/profiles", {
+            name: name,
+            brief_text: briefText.value
+          });
+          profiles = data.profiles;
+          buildProfiles(data.profile.id);
+          setProfileSaveStatus(
+            "ok",
+            "Профиль «" + data.profile.label + "» сохранён."
+          );
+          profileName.value = "";
+        } catch (error) {
+          setProfileSaveStatus("bad", error.message);
+        } finally {
+          saveProfileBtn.disabled = false;
+          saveProfileBtn.textContent = "Сохранить как профиль";
+        }
+      }
+
       async function loadPlainFile(file) {
         if (!file) {
           return;
@@ -834,7 +963,8 @@
         try {
           const data = await api("/api/convert-brief", {
             plain_text: text,
-            sources: collectSources()
+            sources: collectSources(),
+            profile_id: profileSelect.value
           });
           briefText.value = data.brief_markdown;
           setBriefMode("structured");
@@ -915,6 +1045,12 @@
       });
       addSourceBtn.addEventListener("click", addSourceRow);
       convertBtn.addEventListener("click", convertBrief);
+      profileSelect.addEventListener("change", () => {
+        updateProfileHint();
+        updateWordCountHint();
+        setConvertStatus("", "");
+      });
+      saveProfileBtn.addEventListener("click", saveProfile);
       providerSelect.addEventListener("change", () => {
         applyProvider(providerSelect.value, false);
         clearFormError();
@@ -974,7 +1110,7 @@
         });
       }
 
-      function renderRun(run) {
+      function renderRun(run, options = {}) {
         currentRunId = run.run_id;
         statusBadge.className = "badge" + (badgeClass(run) ? " " + badgeClass(run) : "");
         statusBadge.textContent = run.status_text || run.status || "Неизвестно";
@@ -1039,7 +1175,7 @@
         }
 
         clearTimeout(pollTimer);
-        if (run.active) {
+        if (run.active && options.schedulePoll !== false) {
           const seq = ++pollSeq;
           pollTimer = setTimeout(() => {
             if (seq === pollSeq && currentRunId === run.run_id) {
@@ -1081,25 +1217,13 @@
         }
       }
 
-      async function startRun() {
-        clearFormError();
-        if (briefMode === "plain") {
-          showFormError("Сначала нажмите «Преобразовать в бриф».");
-          return;
-        }
-        const text = briefText.value;
-        if (!text.trim()) {
-          showFormError("Вставьте или загрузите бриф.");
-          return;
-        }
+      function collectRunConfig() {
         const provider = providerEntry(providerSelect.value);
         if (!provider) {
-          showFormError("Выберите провайдера.");
-          return;
+          throw new Error("Выберите провайдера.");
         }
         const custom = !!provider.allow_any_model;
-        const payload = {
-          brief_text: text,
+        const config = {
           mode: demoMode.checked ? "stub" : "api",
           provider: provider.id,
           author_model: custom ? authorModelCustom.value.trim() : authorModelSelect.value,
@@ -1107,18 +1231,41 @@
           base_url: custom ? baseUrlInput.value.trim() : "",
           api_key: demoMode.checked ? "" : apiKeyInput.value.trim()
         };
-        if (!payload.author_model || !payload.verifier_model) {
-          showFormError("Укажите модели для автора и проверяющего.");
+        if (!config.author_model || !config.verifier_model) {
+          throw new Error("Укажите модели для автора и проверяющего.");
+        }
+        if (custom && !config.base_url) {
+          throw new Error("Укажите базовый адрес OpenAI-совместимого API.");
+        }
+        if (config.mode === "api" && !config.api_key) {
+          throw new Error("Введите API-ключ или включите демо-режим.");
+        }
+        return config;
+      }
+
+      async function startRun() {
+        clearFormError();
+        if (briefMode === "plain") {
+          showFormError("Сначала нажмите «Преобразовать в бриф».");
           return;
         }
-        if (custom && !payload.base_url) {
-          showFormError("Укажите базовый адрес OpenAI-совместимого API.");
+        if (queueRunning) {
+          showFormError("Дождитесь завершения очереди.");
           return;
         }
-        if (payload.mode === "api" && !payload.api_key) {
-          showFormError("Введите API-ключ или включите демо-режим.");
+        const text = briefText.value;
+        if (!text.trim()) {
+          showFormError("Вставьте или загрузите бриф.");
           return;
         }
+        let config;
+        try {
+          config = collectRunConfig();
+        } catch (error) {
+          showFormError(error.message);
+          return;
+        }
+        const payload = { brief_text: text, ...config };
         runActive = true;
         startBtn.disabled = true;
         startBtn.textContent = "Запускаем…";
@@ -1155,12 +1302,211 @@
         }
       }
 
+      function loadQueue() {
+        try {
+          const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
+          if (!raw) {
+            return;
+          }
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) {
+            return;
+          }
+          queue = parsed
+            .filter((item) => item && typeof item.id === "string" &&
+              typeof item.brief_text === "string")
+            .map((item) => ({
+              id: item.id,
+              brief_text: item.brief_text,
+              brief_id: typeof item.brief_id === "string" ? item.brief_id : "",
+              title: typeof item.title === "string" ? item.title : "",
+              added_at: typeof item.added_at === "string" ? item.added_at : ""
+            }));
+        } catch (error) {
+          queue = [];
+        }
+      }
+
+      function saveQueue() {
+        try {
+          localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
+        } catch (error) {
+          showFormError("Не удалось сохранить очередь в браузере: " + error.message);
+        }
+      }
+
+      function queueLabel(item) {
+        return item.title || item.brief_id || "Бриф";
+      }
+
+      function updateQueueControls() {
+        queueAddBtn.disabled = queueRunning || briefMode === "plain";
+        queueAddBtn.title = briefMode === "plain"
+          ? "Сначала преобразуйте текст задания в бриф."
+          : "";
+        queueRunBtn.disabled = queueRunning || runActive || queue.length === 0;
+        queueClearBtn.disabled = queueRunning || queue.length === 0;
+        if (queueRunning) {
+          queueHint.textContent = "Очередь выполняется. Осталось: " + queue.length +
+            ". Не закрывайте страницу.";
+        } else if (!queue.length) {
+          queueHint.textContent = "Очередь пуста. Добавьте брифы кнопкой «В очередь».";
+        } else {
+          queueHint.textContent = "В очереди: " + queue.length +
+            ". Запуск идёт с текущими моделями и API-ключом.";
+        }
+      }
+
+      function renderQueue() {
+        queueList.innerHTML = "";
+        for (const item of queue) {
+          const row = document.createElement("li");
+          row.className = "queue-item";
+          const info = document.createElement("div");
+          const title = document.createElement("div");
+          title.className = "queue-item-title";
+          title.textContent = queueLabel(item);
+          const meta = document.createElement("small");
+          meta.textContent = item.brief_id || "";
+          info.appendChild(title);
+          info.appendChild(meta);
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "link";
+          remove.textContent = "Удалить";
+          remove.disabled = queueRunning;
+          remove.addEventListener("click", () => {
+            if (queueRunning) {
+              return;
+            }
+            queue = queue.filter((entry) => entry.id !== item.id);
+            saveQueue();
+            renderQueue();
+          });
+          row.appendChild(info);
+          row.appendChild(remove);
+          queueList.appendChild(row);
+        }
+        updateQueueControls();
+      }
+
+      async function addToQueue() {
+        clearFormError();
+        if (briefMode === "plain") {
+          showFormError("Сначала нажмите «Преобразовать в бриф».");
+          return;
+        }
+        const text = briefText.value;
+        if (!text.trim()) {
+          showFormError("Вставьте или загрузите бриф.");
+          return;
+        }
+        queueAddBtn.disabled = true;
+        try {
+          const data = await api("/api/preflight", { brief_text: text });
+          queue.push({
+            id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+            brief_text: text,
+            brief_id: data.brief_id,
+            title: data.title || data.brief_id,
+            added_at: new Date().toISOString()
+          });
+          saveQueue();
+          renderQueue();
+        } catch (error) {
+          showFormError(error.message);
+        } finally {
+          updateQueueControls();
+        }
+      }
+
+      function clearQueue() {
+        if (queueRunning) {
+          return;
+        }
+        queue = [];
+        saveQueue();
+        renderQueue();
+      }
+
+      async function waitForQueuedRun(runId) {
+        while (true) {
+          const data = await api("/api/runs/" + encodeURIComponent(runId));
+          if (currentRunId === runId) {
+            renderRun(data.run, { schedulePoll: false });
+          }
+          if (!data.run.active) {
+            return data.run;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+
+      async function runQueue() {
+        if (queueRunning || queue.length === 0) {
+          return;
+        }
+        clearFormError();
+        if (runActive) {
+          showFormError("Дождитесь завершения текущего запуска.");
+          return;
+        }
+        let config;
+        try {
+          config = collectRunConfig();
+        } catch (error) {
+          showFormError(error.message);
+          return;
+        }
+        queueRunning = true;
+        updateStartButton();
+        renderQueue();
+        let failure = null;
+        try {
+          while (queue.length > 0) {
+            const item = queue[0];
+            let runId;
+            try {
+              const data = await api("/api/runs", {
+                brief_text: item.brief_text,
+                ...config
+              });
+              runId = data.run_id;
+            } catch (error) {
+              failure = "Не удалось запустить «" + queueLabel(item) + "»: " + error.message;
+              break;
+            }
+            queue.shift();
+            saveQueue();
+            renderQueue();
+            currentRunId = runId;
+            clearTimeout(pollTimer);
+            try {
+              await waitForQueuedRun(runId);
+            } catch (error) {
+              runActive = false;
+              updateStartButton();
+              failure = "Ошибка при отслеживании запуска «" + queueLabel(item) + "»: " + error.message;
+              break;
+            }
+          }
+        } finally {
+          queueRunning = false;
+          updateStartButton();
+          renderQueue();
+        }
+        if (failure) {
+          showFormError(failure);
+        }
+      }
+
       async function checkServerFeatures() {
         try {
           const health = await api("/api/health");
+          const required = ["convert-brief", "profiles"];
           if (
             !Array.isArray(health.features) ||
-            !health.features.includes("convert-brief")
+            required.some((feature) => !health.features.includes(feature))
           ) {
             showFormError(
               "Страница уже обновлена, а сервер ещё старый. " +
@@ -1192,6 +1538,9 @@
       }
 
       startBtn.addEventListener("click", startRun);
+      queueAddBtn.addEventListener("click", addToQueue);
+      queueRunBtn.addEventListener("click", runQueue);
+      queueClearBtn.addEventListener("click", clearQueue);
       resumeBtn.addEventListener("click", resumeRun);
       copyBtn.addEventListener("click", async () => {
         try {
@@ -1203,8 +1552,11 @@
         }
       });
 
+      loadQueue();
+      buildProfiles();
       setBriefMode("structured", false);
       addSourceRow();
+      renderQueue();
       buildProviders();
       updateDemoState();
       checkServerFeatures();

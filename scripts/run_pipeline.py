@@ -1,9 +1,10 @@
-"""CLI оркестратора: заглушки для проверки процесса и реальный DeepSeek API."""
+"""CLI оркестратора: заглушки и реальный API выбранного провайдера."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -85,7 +86,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _resolve_paths(args: argparse.Namespace) -> tuple[Path, Path]:
-    default_project_root = Path(__file__).resolve().parent.parent
+    default_project_root = Path(
+        os.environ.get(
+            "CONTENT_PIPELINE_HOME",
+            str(Path(__file__).resolve().parent.parent),
+        )
+    )
     project_root = (args.project_root or default_project_root).resolve()
     runs_dir = args.runs_dir if args.runs_dir is not None else project_root / "runs"
     runs_dir = Path(runs_dir).resolve()

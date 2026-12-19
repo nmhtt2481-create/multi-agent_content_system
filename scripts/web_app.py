@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -53,7 +54,17 @@ from pipeline_common import (
     write_text_atomic,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+def _default_project_root() -> Path:
+    override = os.environ.get("CONTENT_PIPELINE_HOME")
+    if override:
+        return Path(override).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or str(Path.home())
+        return (Path(base) / "ContentPipeline").resolve()
+    return Path(__file__).resolve().parent.parent
+
+
+PROJECT_ROOT = _default_project_root()
 DEFAULT_PAGE_PATH = PROJECT_ROOT / "web" / "app.html"
 DEFAULT_REGISTRY_PATH = PROJECT_ROOT / "config" / "model-registry.json"
 DEFAULT_SELECTION_PATH = PROJECT_ROOT / "config" / "model-selection.json"
@@ -61,13 +72,14 @@ DEFAULT_LIMITS_PATH = PROJECT_ROOT / "config" / "limits.yaml"
 DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "brief.md"
 RUN_PIPELINE_SCRIPT = Path(__file__).resolve().parent / "run_pipeline.py"
 APP_ID = "content-pipeline-web"
-SERVER_FEATURES = ["convert-brief", "browser-probe"]
+SERVER_FEATURES = ["convert-brief", "browser-probe", "profiles"]
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_BRIEF_CHARS = 1 * 1024 * 1024
 MAX_OUTPUT_TAIL = 8000
 BROWSER_WAIT_SECONDS = 6.0
 DEFAULT_PORT = 8765
 _RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,127}$")
+_PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 
 STATUS_TEXT = {
     "queued": "В очереди",
@@ -315,6 +327,192 @@ def _run_info(
     return info
 
 
+def _allowed_word_range(limits: Mapping[str, Any]) -> tuple[int, int]:
+    deliverable = limits["deliverable"]
+    allowed = deliverable.get("allowed_word_count")
+    if not isinstance(allowed, Mapping):
+        allowed = deliverable["word_count"]
+    minimum = allowed.get("min")
+    maximum = allowed.get("max")
+    if (
+        type(minimum) is not int
+        or type(maximum) is not int
+        or minimum <= 0
+        or maximum < minimum
+    ):
+        raise ValueError("Допустимый диапазон объёма задан некорректно.")
+    return minimum, maximum
+
+
+def _default_profile(limits: Mapping[str, Any]) -> dict[str, Any]:
+    deliverable = limits["deliverable"]
+    raw_word_count = deliverable["word_count"]
+    return {
+        "id": "article",
+        "label": "Статья",
+        "description": "Профиль по умолчанию из лимитов проекта.",
+        "word_count": {
+            "min": raw_word_count["min"],
+            "max": raw_word_count["max"],
+        },
+        "required_sections": [
+            "Введение",
+            "Основная часть",
+            "Практические шаги",
+            "Источники",
+        ],
+        "audience": "Широкая аудитория",
+        "goal": (
+            "Подготовить понятный и полезный материал по теме брифа "
+            "на основе предоставленных источников."
+        ),
+        "tone": "Спокойный, понятный, без канцелярита и агрессивных призывов.",
+    }
+
+
+def _validate_profile(
+    raw: Any,
+    limits: Mapping[str, Any],
+    index: int,
+) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"Профиль {index}: ожидается JSON-объект.")
+    profile_id = raw.get("id")
+    label = raw.get("label")
+    description = raw.get("description", "")
+    word_count = raw.get("word_count")
+    sections = raw.get("required_sections")
+    if not isinstance(profile_id, str) or not _PROFILE_ID_RE.fullmatch(profile_id):
+        raise ValueError(f"Профиль {index}: недопустимый id.")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError(f"Профиль {index}: не задано название.")
+    if not isinstance(description, str):
+        raise ValueError(f"Профиль {index}: описание должно быть строкой.")
+    if not isinstance(word_count, Mapping):
+        raise ValueError(f"Профиль {index}: word_count должен быть объектом.")
+    minimum = word_count.get("min")
+    maximum = word_count.get("max")
+    if (
+        type(minimum) is not int
+        or type(maximum) is not int
+        or minimum <= 0
+        or maximum < minimum
+    ):
+        raise ValueError(f"Профиль {index}: некорректный диапазон объёма.")
+    allowed_min, allowed_max = _allowed_word_range(limits)
+    if minimum < allowed_min or maximum > allowed_max:
+        raise ValueError(
+            f"Профиль {index}: объём должен быть в пределах "
+            f"{allowed_min}–{allowed_max} слов."
+        )
+    if (
+        not isinstance(sections, list)
+        or not sections
+        or not all(isinstance(section, str) and section.strip() for section in sections)
+    ):
+        raise ValueError(
+            f"Профиль {index}: required_sections должен быть непустым списком строк."
+        )
+    result: dict[str, Any] = {
+        "id": profile_id,
+        "label": label.strip(),
+        "description": description.strip(),
+        "word_count": {"min": minimum, "max": maximum},
+        "required_sections": [section.strip() for section in sections],
+    }
+    for field_name in ("audience", "goal", "tone"):
+        value = raw.get(field_name)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Профиль {index}: поле {field_name!r} должно быть строкой.")
+        result[field_name] = value.strip()
+    return result
+
+
+def _load_profiles(
+    context: AppContext,
+    limits: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    path = context.project_root / "config" / "profiles.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [_default_profile(limits)]
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Не удалось прочитать профили форматов: {exc}") from exc
+    if not isinstance(raw, Mapping) or raw.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("config/profiles.json: неверная версия или формат файла.")
+    profiles_raw = raw.get("profiles")
+    if not isinstance(profiles_raw, list) or not profiles_raw:
+        raise ValueError("config/profiles.json: список profiles должен быть непустым.")
+    profiles: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for index, item in enumerate(profiles_raw, start=1):
+        profile = _validate_profile(item, limits, index)
+        if profile["id"] in seen_ids:
+            raise ValueError(
+                f"config/profiles.json: профиль {profile['id']!r} указан дважды."
+            )
+        seen_ids.add(profile["id"])
+        profiles.append(profile)
+    return profiles
+
+
+def _save_profile(
+    context: AppContext,
+    name: str,
+    brief_metadata: Mapping[str, Any],
+    limits: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    name = name.strip()
+    if not name:
+        raise ValueError("Укажите название профиля.")
+    if len(name) > 80:
+        raise ValueError("Название профиля должно быть не длиннее 80 символов.")
+    profiles = _load_profiles(context, limits)
+    existing = next(
+        (item for item in profiles if item["label"].casefold() == name.casefold()),
+        None,
+    )
+    if existing is not None:
+        profile_id = existing["id"]
+        description = existing.get("description") or "Пользовательский профиль формата."
+    else:
+        base = "profile-" + time.strftime("%Y%m%d-%H%M%S")
+        while True:
+            profile_id = f"{base}-{secrets.token_hex(2)}"
+            if not any(item["id"] == profile_id for item in profiles):
+                break
+        description = "Пользовательский профиль формата."
+    word_count = brief_metadata["word_count"]
+    profile = _validate_profile(
+        {
+            "id": profile_id,
+            "label": name,
+            "description": description,
+            "word_count": {
+                "min": word_count["min"],
+                "max": word_count["max"],
+            },
+            "required_sections": list(brief_metadata["required_sections"]),
+            "audience": brief_metadata["audience"],
+            "goal": brief_metadata["goal"],
+            "tone": brief_metadata["tone"],
+        },
+        limits,
+        len(profiles) + 1,
+    )
+    if existing is None:
+        profiles.append(profile)
+    else:
+        index = profiles.index(existing)
+        profiles[index] = profile
+    write_json_atomic(
+        context.project_root / "config" / "profiles.json",
+        {"schema_version": SCHEMA_VERSION, "profiles": profiles},
+    )
+    return profiles, profile
+
+
 def _bootstrap(context: AppContext) -> dict[str, Any]:
     registry = load_registry(context.registry_path)
     selection: dict[str, Any]
@@ -326,13 +524,13 @@ def _bootstrap(context: AppContext) -> dict[str, Any]:
         if context.selection_path.exists():
             warning = "Текущий выбор моделей не прошёл проверку; показаны значения по умолчанию."
     limits = read_yaml(context.limits_path)
-    word_count: dict[str, Any] = {}
     try:
-        raw = limits["deliverable"]["word_count"]
-        if isinstance(raw, dict):
-            word_count = {"min": raw.get("min"), "max": raw.get("max")}
-    except (KeyError, TypeError):
-        pass
+        profiles = _load_profiles(context, limits)
+    except (ValueError, KeyError, TypeError) as exc:
+        profiles = [_default_profile(limits)]
+        profile_warning = f"Профили форматов: {exc}"
+        warning = f"{warning} {profile_warning}" if warning else profile_warning
+    default_profile = profiles[0]
     custom_provider = next(
         (
             provider["id"]
@@ -347,7 +545,9 @@ def _bootstrap(context: AppContext) -> dict[str, Any]:
         "csrf_token": context.csrf_token,
         "registry": registry,
         "selection": selection,
-        "word_count": word_count,
+        "profiles": profiles,
+        "default_profile": default_profile["id"],
+        "word_count": default_profile["word_count"],
         "custom_provider": custom_provider,
         "warning": warning,
     }
@@ -494,6 +694,11 @@ def _browser_attempts(url: str) -> list[Any]:
             attempts.append(
                 lambda command=args: _launch_browser_args(command)
             )
+        attempts.append(
+            lambda: _launch_browser_args(
+                [os.environ.get("COMSPEC", "cmd.exe"), "/c", "start", "", url]
+            )
+        )
         for executable in _candidate_browsers():
             name = os.path.basename(executable).lower()
             command = [executable]
@@ -593,18 +798,22 @@ def _plain_brief_title(text: str) -> str:
     return "Материал по текстовому брифу"
 
 
-def _plain_brief_sections(text: str) -> list[str]:
-    default = ["Введение", "Основная часть", "Практические шаги", "Источники"]
+def _plain_brief_sections(
+    text: str,
+    default: list[str] | None = None,
+) -> list[str]:
+    if default is None:
+        default = ["Введение", "Основная часть", "Практические шаги", "Источники"]
     value = _find_labeled_value(text, ["Разделы", "Структура"])
     if not value:
-        return default
+        return list(default)
     sections = [
         part.strip(" .")
         for part in re.split(r"[;,]", value)
         if part.strip(" .")
     ]
     if not sections:
-        return default
+        return list(default)
     if not any(section.lower() == "источники" for section in sections):
         sections.append("Источники")
     return sections
@@ -627,6 +836,7 @@ def convert_plain_brief(
     sources: Any,
     limits: dict[str, Any],
     brief_id: str,
+    profile: Mapping[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Собрать бриф с YAML-шапкой из обычного текста и списка источников."""
     if not isinstance(plain_text, str) or not plain_text.strip():
@@ -656,7 +866,7 @@ def convert_plain_brief(
 
     try:
         deliverable = limits["deliverable"]
-        word_count = {
+        default_word_count = {
             "min": deliverable["word_count"]["min"],
             "max": deliverable["word_count"]["max"],
         }
@@ -665,6 +875,21 @@ def convert_plain_brief(
     except (KeyError, TypeError) as exc:
         raise BriefValidationError("Не удалось прочитать лимиты брифа.") from exc
 
+    profile_data = profile if isinstance(profile, Mapping) else {}
+    profile_word_count = profile_data.get("word_count")
+    if isinstance(profile_word_count, Mapping):
+        word_count = {
+            "min": profile_word_count.get("min"),
+            "max": profile_word_count.get("max"),
+        }
+    else:
+        word_count = default_word_count
+    profile_sections = profile_data.get("required_sections")
+    default_sections = (
+        [item for item in profile_sections if isinstance(item, str)]
+        if isinstance(profile_sections, list)
+        else None
+    )
     text = plain_text.replace("\r\n", "\n").replace("\r", "\n").strip()
     title = _plain_brief_title(text)
     frontmatter = {
@@ -675,15 +900,18 @@ def convert_plain_brief(
         "format": output_format,
         "word_count": word_count,
         "audience": _find_labeled_value(text, ["Аудитория"])
+        or profile_data.get("audience")
         or "Широкая аудитория",
         "goal": _find_labeled_value(text, ["Цель"])
+        or profile_data.get("goal")
         or (
             "Подготовить понятный и полезный материал по теме брифа "
             "на основе предоставленных источников."
         ),
         "tone": _find_labeled_value(text, ["Тон"])
+        or profile_data.get("tone")
         or "Спокойный, понятный, без канцелярита и агрессивных призывов.",
-        "required_sections": _plain_brief_sections(text),
+        "required_sections": _plain_brief_sections(text, default_sections),
         "sources": normalized_sources,
     }
     body = (
@@ -976,10 +1204,7 @@ class WebHandler(BaseHTTPRequestHandler):
         provider: str | None,
     ) -> subprocess.Popen[str]:
         context = self.server.context
-        command = [
-            sys.executable,
-            "-B",
-            str(context.script_path),
+        pipeline_args = [
             "resume",
             "--run-id",
             run_id,
@@ -988,6 +1213,15 @@ class WebHandler(BaseHTTPRequestHandler):
             "--runs-dir",
             str(context.runs_dir),
         ]
+        if getattr(sys, "frozen", False):
+            command = [sys.executable, "--pipeline", *pipeline_args]
+        else:
+            command = [
+                sys.executable,
+                "-B",
+                str(context.script_path),
+                *pipeline_args,
+            ]
         if mode in ("stub", "api"):
             command += ["--agent-backend", mode]
         env = os.environ.copy()
@@ -1144,6 +1378,8 @@ class WebHandler(BaseHTTPRequestHandler):
             self._handle_preflight(payload)
         elif path == "/api/convert-brief":
             self._handle_convert_brief(payload)
+        elif path == "/api/profiles":
+            self._handle_save_profile(payload)
         elif path == "/api/runs":
             self._handle_start(payload)
         else:
@@ -1198,18 +1434,31 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         try:
             limits = read_yaml(context.limits_path)
+            profiles = _load_profiles(context, limits)
+            profile_id = payload.get("profile_id")
+            if isinstance(profile_id, str) and profile_id:
+                profile = next(
+                    (item for item in profiles if item["id"] == profile_id),
+                    None,
+                )
+                if profile is None:
+                    raise ValueError("Профиль формата не найден.")
+            else:
+                profile = profiles[0]
             brief_id = _next_text_brief_id(context)
             markdown, frontmatter = convert_plain_brief(
                 plain_text,
                 payload.get("sources"),
                 limits,
                 brief_id,
+                profile=profile,
             )
         except (
             BriefValidationError,
             PipelineCommonError,
             KeyError,
             TypeError,
+            ValueError,
         ) as exc:
             self._send_json(200, {"ok": False, "error": str(exc)})
             return
@@ -1221,6 +1470,41 @@ class WebHandler(BaseHTTPRequestHandler):
                 "brief_id": brief_id,
                 "title": frontmatter["title"],
             },
+        )
+
+    def _handle_save_profile(self, payload: dict[str, Any]) -> None:
+        context = self.server.context
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip():
+            self._send_json(
+                200, {"ok": False, "error": "Укажите название профиля."}
+            )
+            return
+        brief_text = payload.get("brief_text")
+        if not isinstance(brief_text, str) or not brief_text.strip():
+            self._send_json(
+                200, {"ok": False, "error": "Вставьте бриф для сохранения профиля."}
+            )
+            return
+        try:
+            limits = read_yaml(context.limits_path)
+            metadata = parse_brief(brief_text, limits)
+            profiles, profile = _save_profile(
+                context, name, metadata, limits
+            )
+        except (
+            BriefValidationError,
+            PipelineCommonError,
+            ValueError,
+            KeyError,
+            TypeError,
+            OSError,
+        ) as exc:
+            self._send_json(200, {"ok": False, "error": str(exc)})
+            return
+        self._send_json(
+            200,
+            {"ok": True, "profile": profile, "profiles": profiles},
         )
 
     def _handle_start(self, payload: dict[str, Any]) -> None:

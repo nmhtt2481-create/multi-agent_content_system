@@ -1154,11 +1154,14 @@ class Orchestrator:
         self._validate_issue_changes(artifact, request)
         self._validate_previous_issue_closure(artifact, request)
         if artifact["decision"] == "approved":
-            minimum = int(self.limits["deliverable"]["word_count"]["min"])
-            maximum = int(self.limits["deliverable"]["word_count"]["max"])
+            word_block = request.brief_metadata.get("word_count")
+            if not isinstance(word_block, Mapping):
+                raise AgentOutputError("В брифе не задан диапазон word_count")
+            minimum = int(word_block["min"])
+            maximum = int(word_block["max"])
             if not minimum <= request.objective_metrics["word_count"] <= maximum:
                 raise AgentOutputError(
-                    "Вердикт approved при объёме вне диапазона "
+                    "Вердикт approved при объёме вне диапазона брифа "
                     f"{minimum}–{maximum} слов"
                 )
         return artifact, report

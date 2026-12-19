@@ -119,12 +119,13 @@ def make_author_request(
     previous_review: str | None = None,
     objective_metrics: dict[str, Any] | None = None,
     constraints: tuple[str, ...] = ("Не давать индивидуальных предписаний.",),
+    brief_metadata: dict[str, Any] | None = None,
 ) -> AuthorRequest:
     return AuthorRequest(
         run_id="run-test-brief-01",
         iteration=iteration,
         brief_markdown=BRIEF_TEXT,
-        brief_metadata=BRIEF_METADATA,
+        brief_metadata=brief_metadata or BRIEF_METADATA,
         rubric_markdown=RUBRIC_TEXT,
         safety_checklist_markdown=CHECKLIST_TEXT,
         author_instructions=AUTHOR_ROLE_TEXT,
@@ -344,6 +345,25 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertNotIn("Роль: проверяющий", system)
         self.assertNotIn("Сработавшие проверки", user)
         self.assertNotIn("Предыдущий черновик", user)
+
+    def test_short_format_volume_guidance_uses_brief_range(self) -> None:
+        metadata = dict(BRIEF_METADATA)
+        metadata["word_count"] = {"min": 80, "max": 160}
+        metadata["required_sections"] = [
+            "Основная мысль",
+            "Практический совет",
+            "Источники",
+        ]
+        messages = build_author_messages(
+            make_author_request(brief_metadata=metadata)
+        )
+        user = messages[1]["content"]
+
+        self.assertIn("около 160 слов", user)
+        self.assertIn("не заканчивай статью раньше 140 слов", user)
+        self.assertIn("Ориентир по разделам", user)
+        self.assertIn("не превышай 160 слов", user)
+        self.assertNotIn("введение и заключение — по 70–90 слов", user)
 
     def test_author_revision_prompt_includes_previous_draft_and_feedback(self) -> None:
         request = make_author_request(

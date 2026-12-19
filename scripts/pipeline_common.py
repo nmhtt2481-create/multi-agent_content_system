@@ -220,12 +220,24 @@ def _validate_word_count(metadata: Mapping[str, Any], limits: Mapping[str, Any])
     ):
         raise BriefValidationError("Бриф: word_count.min/max должны быть корректными целыми")
 
-    expected_min = limits["deliverable"]["word_count"]["min"]
-    expected_max = limits["deliverable"]["word_count"]["max"]
-    if minimum != expected_min or maximum != expected_max:
+    allowed = limits["deliverable"].get("allowed_word_count")
+    if not isinstance(allowed, Mapping):
+        allowed = limits["deliverable"]["word_count"]
+    allowed_min = allowed.get("min")
+    allowed_max = allowed.get("max")
+    if (
+        type(allowed_min) is not int
+        or type(allowed_max) is not int
+        or allowed_min <= 0
+        or allowed_max < allowed_min
+    ):
         raise BriefValidationError(
-            "Бриф: word_count не совпадает с замороженными лимитами "
-            f"({expected_min}–{expected_max})"
+            "Лимиты: допустимый диапазон word_count задан некорректно"
+        )
+    if minimum < allowed_min or maximum > allowed_max:
+        raise BriefValidationError(
+            "Бриф: word_count должен быть в допустимом диапазоне "
+            f"({allowed_min}–{allowed_max})"
         )
 
 

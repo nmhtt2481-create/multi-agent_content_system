@@ -15,6 +15,7 @@ from pipeline_common import (
     SchemaValidationError,
     count_words,
     load_audit_events,
+    parse_brief,
     read_json,
     read_yaml,
     sha256_file,
@@ -174,6 +175,16 @@ def validate_run(run_dir: Path) -> list[str]:
     if pipeline is None or limits is None:
         return errors
 
+    brief_metadata = None
+    brief_path = input_paths.get("brief")
+    if isinstance(brief_path, Path):
+        try:
+            brief_metadata = parse_brief(
+                brief_path.read_text(encoding="utf-8"), limits
+            )
+        except (OSError, UnicodeDecodeError, PipelineCommonError) as exc:
+            errors.append(f"Бриф не прошёл проверку: {exc}")
+
     status_schema = _read_input_json(input_paths, "schema_status", errors)
     safety_gate_schema = _read_input_json(input_paths, "schema_safety_gate", errors)
     verdict_schema = _read_input_json(input_paths, "schema_verdict", errors)
@@ -308,13 +319,15 @@ def validate_run(run_dir: Path) -> list[str]:
                     errors.append(f"Не найден или пуст отчёт проверки итерации {iteration}")
                 if raw.get("decision") == "approved" and draft_exists:
                     words = count_words(draft_path.read_text(encoding="utf-8"))
-                    minimum = int(limits["deliverable"]["word_count"]["min"])
-                    maximum = int(limits["deliverable"]["word_count"]["max"])
-                    if not minimum <= words <= maximum:
-                        errors.append(
-                            f"approved-вердикт итерации {iteration} при объёме {words} слов "
-                            f"вне диапазона {minimum}–{maximum}"
-                        )
+                    if isinstance(brief_metadata, Mapping):
+                        word_block = brief_metadata.get("word_count", {})
+                        minimum = int(word_block.get("min", 0))
+                        maximum = int(word_block.get("max", 0))
+                        if not minimum <= words <= maximum:
+                            errors.append(
+                                f"approved-вердикт итерации {iteration} при объёме "
+                                f"{words} слов вне диапазона {minimum}–{maximum}"
+                            )
                 try:
                     own_total = sum(
                         item["score"]

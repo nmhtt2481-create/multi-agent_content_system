@@ -137,6 +137,7 @@ class WebAppHttpTests(unittest.TestCase):
         health = json.loads(body)
         self.assertEqual(health["app"], "content-pipeline-web")
         self.assertIn("convert-brief", health["features"])
+        self.assertIn("profiles", health["features"])
 
         status, headers, page = self.request(
             "GET", "/?browser_probe=probe-test-1"
@@ -159,6 +160,9 @@ class WebAppHttpTests(unittest.TestCase):
         self.assertIn("id=\"plain-panel\"", page)
         self.assertIn("id=\"sources-list\"", page)
         self.assertIn("id=\"convert-btn\"", page)
+        self.assertIn("id=\"profile-select\"", page)
+        self.assertIn("id=\"queue-add-btn\"", page)
+        self.assertIn("id=\"queue-list\"", page)
         self.assertIn("id=\"provider\"", page)
         self.assertNotIn("{{BOOTSTRAP_JSON}}", page)
         self.assertNotIn("{{CSRF_TOKEN}}", page)
@@ -173,6 +177,8 @@ class WebAppHttpTests(unittest.TestCase):
         self.assertIn("deepseek", provider_ids)
         self.assertIn("openai-compatible", provider_ids)
         self.assertEqual(data["custom_provider"], "openai-compatible")
+        self.assertIn("profiles", data)
+        self.assertTrue(any(item["id"] == "short-post" for item in data["profiles"]))
         self.assertIn("connect-src 'self'", headers.get("content-security-policy", ""))
 
     def test_preflight_accepts_and_rejects(self) -> None:
@@ -284,6 +290,61 @@ class WebAppHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(data["ok"])
         self.assertIn("Готовый бриф", data["error"])
+
+    def test_convert_plain_text_uses_selected_profile(self) -> None:
+        status, data = self.post_json(
+            "/api/convert-brief",
+            {
+                "plain_text": "Короткая заметка о том, как выбрать формат материала.",
+                "sources": self.plain_sources(),
+                "profile_id": "short-post",
+            },
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        metadata = parse_brief(
+            data["brief_markdown"],
+            read_yaml(self.project / "config" / "limits.yaml"),
+        )
+        self.assertEqual(metadata["word_count"], {"min": 80, "max": 160})
+        self.assertEqual(
+            metadata["required_sections"],
+            ["Основная мысль", "Практический совет", "Источники"],
+        )
+        self.assertEqual(metadata["audience"], "Аудитория социальных сетей")
+
+    def test_save_profile_endpoint(self) -> None:
+        status, converted = self.post_json(
+            "/api/convert-brief",
+            {
+                "plain_text": "Материал для сохранённого профиля.",
+                "sources": self.plain_sources(),
+                "profile_id": "short-post",
+            },
+        )
+        self.assertEqual(status, 200, converted)
+        self.assertTrue(converted["ok"])
+
+        status, saved = self.post_json(
+            "/api/profiles",
+            {
+                "name": "Тестовый формат",
+                "brief_text": converted["brief_markdown"],
+            },
+        )
+        self.assertEqual(status, 200, saved)
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["profile"]["label"], "Тестовый формат")
+        self.assertEqual(
+            saved["profile"]["word_count"], {"min": 80, "max": 160}
+        )
+        profiles_file = json.loads(
+            (self.project / "config" / "profiles.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        labels = [item["label"] for item in profiles_file["profiles"]]
+        self.assertIn("Тестовый формат", labels)
 
     def test_csrf_and_foreign_host_are_rejected(self) -> None:
         status, data = self.post_json(

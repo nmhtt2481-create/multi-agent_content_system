@@ -32,6 +32,9 @@ deliverable:
     count_basis: "body_without_title_and_sources_section"
     rule: "Слово — последовательность символов, содержащая хотя бы одну букву или цифру. Не учитываются H1-заголовок, финальный раздел «Источники», Markdown-разметка и метки цитирования вида [S1]."
     applies_to: "каждая версия черновика автора"
+  allowed_word_count:
+    min: 50
+    max: 5000
 
 model_calls:
   timeout_seconds: 180
