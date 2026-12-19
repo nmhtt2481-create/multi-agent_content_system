@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "run_id": "run-10-brief-02",
+  "approved_at": "2026-12-19T10:56:49.619Z",
+  "iteration": 1,
+  "approved_draft": {
+    "path": "final/approved-draft.md",
+    "sha256": "0e767db4d1086168a9f51878fa90281ffab93d2ff0d2e870bf14e78eed71a5a4"
+  },
+  "reviewed_draft": {
+    "path": "author/drafts/iteration-01.md",
+    "sha256": "0e767db4d1086168a9f51878fa90281ffab93d2ff0d2e870bf14e78eed71a5a4"
+  },
+  "verdict": {
+    "path": "verifier/verdicts/iteration-01.json",
+    "sha256": "33f039eafee344f723ddc11b2490a3091c08dd4327e758ed055a3986b8619d2e"
+  }
+}

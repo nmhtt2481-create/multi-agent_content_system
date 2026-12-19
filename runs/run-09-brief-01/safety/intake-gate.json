@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.0",
+  "run_id": "run-09-brief-01",
+  "decided_at": "2026-12-19T10:49:45.494Z",
+  "decision": "safe",
+  "findings": [],
+  "constraints": [],
+  "summary": "Тестовый сценарий: бриф и источники прошли входной гейт."
+}
